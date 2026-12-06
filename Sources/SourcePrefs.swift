@@ -60,6 +60,7 @@ final class SourcePrefs: ObservableObject {
     private let enabledPrefix = "melo.sourceEnabled."
     private let cookiePrefix = "melo.sourceCookie."
     private let customKey = "melo.customSources"
+    private let orderKey = "melo.sourceOrder"
 
     private init() {
         var flags: [String: Bool] = [:]
@@ -80,6 +81,10 @@ final class SourcePrefs: ObservableObject {
         if let data = UserDefaults.standard.data(forKey: customKey),
            let decoded = try? JSONDecoder().decode([CustomSource].self, from: data) {
             customSources = decoded
+        }
+
+        if let saved = UserDefaults.standard.stringArray(forKey: orderKey) {
+            order = saved
         }
     }
 
@@ -138,6 +143,36 @@ final class SourcePrefs: ObservableObject {
     }
 
     func isEnabled(_ id: String) -> Bool { enabled[id] ?? true }
+
+    /// 用户自己拖出来的音源顺序（存 id）。为空表示还没动过，按内置顺序。
+    @Published private(set) var order: [String] = []
+
+    /// 按用户顺序排好的内置源。没出现在 order 里的（新版本新增的源）接在末尾，
+    /// order 里已经不存在的 id 自动忽略——升级/删源都不会把列表搞乱。
+    var orderedBuiltIn: [SourceInfo] {
+        guard !order.isEmpty else { return builtIn }
+        let known = Set(builtIn.map(\.id))
+        let ranked = order.filter { known.contains($0) }
+        let rest = builtIn.filter { !ranked.contains($0.id) }
+        let byID = Dictionary(uniqueKeysWithValues: builtIn.map { ($0.id, $0) })
+        return ranked.compactMap { byID[$0] } + rest
+    }
+
+    /// 拖动排序后写回：只保留内置源 id，避免自定义源混进来
+    func move(from source: IndexSet, to destination: Int) {
+        var ids = orderedBuiltIn.map(\.id)
+        ids.move(fromOffsets: source, toOffset: destination)
+        order = ids
+        UserDefaults.standard.set(ids, forKey: orderKey)
+    }
+
+    /// 排序在「多源兜底」里的权重：越靠前越优先。
+    /// 原来把「酷狗 > 酷我 > 网易云」写死在评分里，现在交给用户顺序。
+    func priorityBonus(_ id: String) -> Int {
+        let list = orderedBuiltIn.map(\.id)
+        guard let index = list.firstIndex(of: id) else { return 0 }
+        return max(0, 12 - index * 3)
+    }
 
     /// 这个源在给定音质档位上有没有把握。
     ///

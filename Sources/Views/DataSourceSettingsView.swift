@@ -309,3 +309,74 @@ struct ArtistBindingEditView: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 }
+
+/// 设置 → 音乐源。
+///
+/// 只做两件事：开关（关掉就完全不参与解析）和拖动排序（同一首歌多个源都能播时，
+/// 排在前的先用）。登录 / 验证这类低频、且涉及跳网页的操作留在子页面「登录与验证」里，
+/// 避免这一页被一堆按钮挤满。
+struct MusicSourcesView: View {
+    @ObservedObject private var prefs = SourcePrefs.shared
+    @State private var editMode: EditMode = .inactive
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(prefs.orderedBuiltIn) { info in
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(info.name)
+                                .font(.system(size: 16))
+                            Text(subtitle(info))
+                                .font(.system(size: 12))
+                                .foregroundColor(Theme.secondaryLabel)
+                        }
+                        Spacer()
+                        Toggle("", isOn: Binding(
+                            get: { prefs.isEnabled(info.id) },
+                            set: { prefs.setEnabled(info.id, $0) }
+                        ))
+                        .labelsHidden()
+                    }
+                    .padding(.vertical, 2)
+                }
+                .onMove { prefs.move(from: $0, to: $1) }
+            } header: {
+                Text(L("Music Sources"))
+            } footer: {
+                Text(L("Drag to reorder: when more than one source can play the same song, the one higher in the list wins. A source you turn off is never used for playback."))
+            }
+
+            Section {
+                NavigationLink(destination: DataSourceSettingsView()) {
+                    HStack(spacing: 12) {
+                        Image(systemName: "person.badge.key.fill")
+                            .foregroundColor(Theme.accent)
+                        Text(L("Sign in & verification"))
+                        Spacer()
+                    }
+                }
+            } footer: {
+                Text(L("Logging in raises bitrate and unlocks VIP tracks. It does not change the order above."))
+            }
+        }
+        .listStyle(InsetGroupedListStyle())
+        .navigationTitle(L("Music Sources"))
+        .navigationBarTitleDisplayMode(.inline)
+        .environment(\.editMode, $editMode)
+        .toolbar { EditButton() }
+    }
+
+    private func subtitle(_ info: SourcePrefs.SourceInfo) -> String {
+        switch info.id {
+        case "kugou": return L("320k without login, lossless after login")
+        case "kuwo": return L("320k without login, lossless after login")
+        case "flachi": return L("Lossless / 320k through its own credentials")
+        case "netease": return L("128k without login")
+        case "qq": return L("128k without login, lossless with membership")
+        case "youtube": return L("Video songs only, never substituted")
+        case "gequbao": return L("Last-resort 128k via web playback")
+        default: return info.name
+        }
+    }
+}

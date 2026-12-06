@@ -80,9 +80,12 @@ struct LibraryView: View {
                 ImportPlaylistView()
             }
             #if !targetEnvironment(macCatalyst)
-            // iOS：在列表顶部继续下拉超过阈值打开设置。
-            // Mac 走全局双指手势，不挂这个，避免两种手势叠加误触。
-            .background(TopPullDetector { showSettingsSheet = true })
+            // iOS：**从屏幕右边缘向左滑**打开设置。
+            // 之前用「列表顶部下拉」，它的问题是检测器会绑到别的列表上，
+            // 在设置页里下拉又开一个设置页；改成真正的屏幕边缘手势后，
+            // 只在资料库这一页、且必须从右边缘起手才触发，不存在误绑。
+            // iOS 的系统返回手势在左边缘，这条不冲突。Mac 走全局双指手势。
+            .background(RightEdgeSwipeDetector { showSettingsSheet = true })
             #endif
             #if targetEnvironment(macCatalyst)
             // Mac 用全屏，不用卡片：卡片上两指手势会穿透到下面的栏目，
@@ -190,6 +193,23 @@ struct SettingsView: View {
                         Spacer()
                     }
                 }
+            }
+
+            // 音乐源：从彩蛋页提到设置首页。排序 + 开关是日常会用到的，
+            // 不该藏在连点七次版本号后面；登录/验证这类低频操作留在子页面里。
+            Section {
+                NavigationLink(destination: MusicSourcesView()) {
+                    HStack(spacing: 12) {
+                        Image(systemName: "antenna.radiowaves.left.and.right")
+                            .foregroundColor(Theme.accent)
+                        Text(L("Music Sources"))
+                        Spacer()
+                        Text("\(SourcePrefs.shared.orderedBuiltIn.filter { SourcePrefs.shared.isEnabled($0.id) }.count)/\(SourcePrefs.shared.builtIn.count)")
+                            .foregroundColor(Theme.secondaryLabel)
+                    }
+                }
+            } header: {
+                Text(L("Playback"))
             }
 
             // 外观排到最顶：换主题是最常用的设置项（说明文字已按要求去掉）
@@ -656,17 +676,16 @@ struct SettingsOverScrollDetector: UIViewRepresentable {
 }
 #endif
 
-/// 资料库页「顶部下拉打开设置」检测器。
+/// 资料库页「从屏幕右边缘向左滑打开设置」检测器。
 ///
-/// SwiftUI List 没有 scroll offset API，沿响应链找到底层 UIScrollView，KVO 监听 contentOffset：
-/// 只有当列表**已经滚到最顶**（contentOffset.y ≤ 0）且被继续往下拉超过阈值（默认 90pt）
-/// 才触发——这样歌单正常下滑、滚动列表都不会误触。松手回弹后重置，可再次触发。
-/// 两端通用（iOS 真机 + Mac Catalyst）。
-struct TopPullDetector: UIViewRepresentable {
-    var threshold: CGFloat = 90
-    let onPull: () -> Void
+/// 用 `UIScreenEdgePanGestureRecognizer(.right)`：只有真的从屏幕右边缘起手才算数，
+/// 列表上下滚动、普通横滑都不会误触。手势挂在资料库自己这个 UIViewController 的 view 上，
+/// 设置页被推出来之后手势仍留在被盖住的根视图里，不会在设置页上再触发一次
+/// ——这正是之前「在设置页下滑又开一个设置页」的根源。
+struct RightEdgeSwipeDetector: UIViewRepresentable {
+    let onSwipe: () -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator(threshold: threshold, onPull: onPull) }
+    func makeCoordinator() -> Coordinator { Coordinator(onSwipe: onSwipe) }
 
     func makeUIView(context: Context) -> UIView {
         let probe = UIView(frame: .zero)
@@ -676,8 +695,7 @@ struct TopPullDetector: UIViewRepresentable {
     }
 
     func updateUIView(_ probe: UIView, context: Context) {
-        context.coordinator.onPull = onPull
-        context.coordinator.threshold = threshold
+        context.coordinator.onSwipe = onSwipe
         DispatchQueue.main.async { context.coordinator.attach(to: probe) }
     }
 
@@ -686,80 +704,56 @@ struct TopPullDetector: UIViewRepresentable {
     }
 
     final class Coordinator: NSObject {
-        var onPull: () -> Void
-        var threshold: CGFloat
-        private weak var scrollView: UIScrollView?
-        private var observation: NSKeyValueObservation?
-        private var armed = false
+        var onSwipe: () -> Void
+        private weak var host: UIView?
+        private var recognizer: UIScreenEdgePanGestureRecognizer?
+        private var attempts = 0
 
-        init(threshold: CGFloat, onPull: @escaping () -> Void) {
-            self.threshold = threshold; self.onPull = onPull
-        }
-
-        /// 只在 probe 自己的祖先子树里找滚动视图，逐层往外扫，命中第一层就停。
-        ///
-        /// **绝不能回退到整窗搜索**：设置页被 push / 弹出后，全窗口最深的滚动视图
-        /// 会变成设置页自己的 List，检测器就绑到设置页上——结果是在设置页里下拉
-        /// 又开出一个设置页（同时也是「下拉打开设置」在别的栏目乱触发的根源）。
-        private func findScrollView(from view: UIView) -> UIScrollView? {
-            var ancestor: UIView? = view.superview
-            var depth = 0
-            while let v = ancestor, depth < 12 {
-                if let sv = Self.firstScrollView(in: v) { return sv }
-                ancestor = v.superview
-                depth += 1
-            }
-            return nil
-        }
-
-        /// 取子树里第一个滚动视图。不再要求 contentSize 超出高度：
-        /// 资料库歌单少的时候列表本来就撑不满，仍需要能下拉回弹触发。
-        private static func firstScrollView(in view: UIView) -> UIScrollView? {
-            if let sv = view as? UIScrollView { return sv }
-            for sub in view.subviews {
-                if let found = firstScrollView(in: sub) { return found }
-            }
-            return nil
-        }
+        init(onSwipe: @escaping () -> Void) { self.onSwipe = onSwipe }
 
         func attach(to probe: UIView) {
-            guard let sv = findScrollView(from: probe) else {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self, weak probe] in
+            guard recognizer == nil, attempts < 20 else { return }
+            guard let vc = Self.viewController(for: probe) else {
+                attempts += 1
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self, weak probe] in
                     guard let self = self, let probe = probe else { return }
                     self.attach(to: probe)
                 }
                 return
             }
-            guard scrollView !== sv else { return }
-            detach()
-            scrollView = sv
-            observation = sv.observe(\.contentOffset, options: [.new]) { [weak self] scroll, _ in
-                guard let self = self else { return }
-                // 只认自己的那个列表：别的列表（设置页等）卷动一律不理
-                guard scroll === self.scrollView else { return }
-                // 列表被移出屏幕（push 了别的页面）时别再触发
-                guard scroll.window != nil, !scroll.isHidden else { return }
-                let y = scroll.contentOffset.y
-                // 只有真正拖到顶部以下（overscroll，y<0）才武装，避免列表中间下滑误触
-                if y <= 0 {
-                    self.armed = true
-                    if y <= -self.threshold && scroll.isDragging {
-                        self.armed = false
-                        Diagnostics.mark("library top pull -> open settings")
-                        // 触发瞬间给一次轻震动反馈（iOS 真机；Mac Catalyst 无 Taptic 自动忽略）
-                        let feedback = UIImpactFeedbackGenerator(style: .medium)
-                        feedback.impactOccurred()
-                        DispatchQueue.main.async { self.onPull() }
-                    }
-                } else if y > 8 {
-                    self.armed = false
-                }
-            }
+            let g = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(handle(_:)))
+            g.edges = .right
+            g.cancelsTouchesInView = false
+            vc.view.addGestureRecognizer(g)
+            host = vc.view
+            recognizer = g
         }
 
         func detach() {
-            observation?.invalidate()
-            observation = nil
+            if let g = recognizer { host?.removeGestureRecognizer(g) }
+            recognizer = nil
+            host = nil
+        }
+
+        /// 找到 probe 所属的 UIViewController：沿响应链往上一层层问
+        private static func viewController(for view: UIView) -> UIViewController? {
+            var responder: UIResponder? = view
+            while let current = responder {
+                if let vc = current as? UIViewController { return vc }
+                responder = current.next
+            }
+            return nil
+        }
+
+        @objc private func handle(_ g: UIScreenEdgePanGestureRecognizer) {
+            guard g.state == .ended else { return }
+            let dx = g.translation(in: host).x
+            let dy = g.translation(in: host).y
+            // 必须明显是「向左」的横滑，斜着划过半屏不算
+            guard dx <= -50, abs(dx) > abs(dy) * 1.2 else { return }
+            Diagnostics.mark("library right edge swipe -> open settings")
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            onSwipe()
         }
     }
 }

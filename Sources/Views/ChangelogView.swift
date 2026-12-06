@@ -12,6 +12,12 @@ struct ChangelogEntry: Identifiable {
 enum Changelog {
     static var entries: [ChangelogEntry] {
         [
+            ChangelogEntry(version: "3.2.3", date: "2026-12-06", notes: [
+                "「音乐源」从版本号彩蛋页移到设置首页：可拖动排序（同一首歌多个音源都能播时，排在前面的先用），每行右侧可直接关掉不用的音源；登录与验证收进它下面的子页面「登录与验证」。",
+                "资料库打开设置的手势改成「从屏幕右边缘向左滑」，只在资料库这一页、且必须从右边缘起手才生效。原来那条「列表顶部下拉」已撤掉——它正是「在设置页里下滑又开出一个设置页」的原因：检测器会绑到设置页自己的列表上。",
+                "修「设置界面上滑会再次打开设置页」：随上面那条一起消失，设置页里任何滑动都不再触发打开设置。",
+                "专辑里付费曲目不再整张显示「没有音源」：付费只影响当前平台取流，不再等于「不可播放」；App 会继续按歌名 + 艺人去 Hi·FLAC 等源找同一首。",
+            ]),
             ChangelogEntry(version: "3.2.2", date: "2026-11-24", notes: [
                 "资料库页新增下拉手势：在列表顶部继续下拉一段距离即打开设置，触发时有一次轻震动反馈。只在最顶部下拉才生效，歌单和列表的正常下滑不会误触。",
                 "设置页顶部新增「返回资料库」，一键回到资料库。",
@@ -268,18 +274,8 @@ struct ChangelogView: View {
                     Text(L("A third-party client for personal study only."))
                 }
 
-                // 数据来源与高级诊断挪到这里：关于区只留「版本 + 作者」，
-                // 免得常用设置被技术项挤满。入口还在，只是藏进彩蛋页。
+                // 数据来源已提到设置首页的「音乐源」，彩蛋页只留技术性的诊断入口
                 Section {
-                    NavigationLink(destination: DataSourceSettingsView()) {
-                        HStack {
-                            Text(L("Data Sources"))
-                            Spacer()
-                            Text(String(format: L("%d sources"),
-                                        SourcePrefs.shared.builtIn.count + SourcePrefs.shared.customSources.count))
-                                .foregroundColor(Theme.secondaryLabel)
-                        }
-                    }
                     NavigationLink(destination: AdvancedDiagnosticsView()) {
                         HStack {
                             Text(L("Advanced Diagnostics"))

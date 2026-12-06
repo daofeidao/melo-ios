@@ -416,13 +416,9 @@ enum DomesticSource {
                 guard duration > 0, candidate.duration > 0,
                       abs(candidate.duration - duration) <= 25 else { continue }
 
-                var score = 190
-                switch candidate.source ?? "" {
-                case PlaylistPlatform.kugou.rawValue: score += 12
-                case PlaylistPlatform.kuwo.rawValue: score += 10
-                case PlaylistPlatform.netease.rawValue: score += 4
-                default: break
-                }
+                // 音源优先级交给用户在「设置 → 音乐源」里拖出来的顺序，
+                // 不再把「酷狗 > 酷我 > 网易云」写死在这里
+                var score = 190 + SourcePrefs.shared.priorityBonus(candidate.source ?? "")
                 if candidate.isVip { score -= 8 }
                 scored.append((candidate, score))
             }
@@ -462,14 +458,8 @@ enum DomesticSource {
                 }
             }
 
-            let source = candidate.source ?? ""
-            if source == PlaylistPlatform.kugou.rawValue {
-                score += 12
-            } else if source == PlaylistPlatform.kuwo.rawValue {
-                score += 10
-            } else if source == PlaylistPlatform.netease.rawValue {
-                score += 4
-            }
+            // 同上：权重来自用户在「设置 → 音乐源」里的排序
+            score += SourcePrefs.shared.priorityBonus(candidate.source ?? "")
             if candidate.isVip { score -= 8 }
 
             guard score >= 100 else { continue }
