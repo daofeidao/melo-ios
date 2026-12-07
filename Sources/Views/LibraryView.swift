@@ -198,11 +198,11 @@ struct SettingsView: View {
             // 音乐源：从彩蛋页提到设置首页。排序 + 开关是日常会用到的，
             // 不该藏在连点七次版本号后面；登录/验证这类低频操作留在子页面里。
             Section {
-                NavigationLink(destination: MusicSourcesView()) {
+                NavigationLink(destination: DataSourceSettingsView()) {
                     HStack(spacing: 12) {
                         Image(systemName: "antenna.radiowaves.left.and.right")
                             .foregroundColor(Theme.accent)
-                        Text(L("Music Sources"))
+                        Text("音乐源")
                         Spacer()
                         Text("\(SourcePrefs.shared.orderedBuiltIn.filter { SourcePrefs.shared.isEnabled($0.id) }.count)/\(SourcePrefs.shared.builtIn.count)")
                             .foregroundColor(Theme.secondaryLabel)

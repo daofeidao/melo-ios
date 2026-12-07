@@ -1,13 +1,15 @@
 import SwiftUI
 
-/// 音源设置页（大修版）。
+/// 音源设置页（合并版）。
 ///
-/// 新模型是「来源绑定」而不是「兜底池」：内容从哪来就固定用哪个源，系统不自动跨源切换。
-/// 这一页分四块：
-///   1. 来源绑定规则（只读展示 + 艺人名单可编辑）——让用户一眼看懂谁用哪个源
-///   2. 登录 / 验证凭据——各源的能力增强（无损、VIP、过验证），不是切源开关
-///   3. 备选音源（b5i）——只留名字，不启用
-///   4. 自定义解析源——用户自带的接口
+/// 把「音乐源」（开关 + 拖动排序）和原来的凭据 / 绑定 / 自定义源合到同一页：
+///   1. 音乐源 —— 排序与开关，日常最常用，放最上面
+///   2. 登录与验证 —— 各平台凭据，提升音质、解锁 VIP
+///   3. YouTube 播放方式
+///   4. 来源绑定 —— 某些艺人固定用某个源
+///   5. 备选音源 —— 只列名字，未启用
+///   6. 自定义解析源
+/// 本页文案直接用中文，不再依赖 L() 的英文 key（语言包缺失时会露英文）。
 struct DataSourceSettingsView: View {
     @ObservedObject private var prefs = SourcePrefs.shared
 
@@ -31,58 +33,39 @@ struct DataSourceSettingsView: View {
 
     var body: some View {
         List {
-            // MARK: 来源绑定规则
+            // MARK: 1 音乐源（开关 + 拖动排序）
             Section {
-                bindingRow(
-                    icon: "play.rectangle.fill",
-                    title: "YouTube",
-                    detail: L("Songs, albums, playlists and links from YouTube — always YouTube, no substitute."),
-                    locked: true
-                )
-                ForEach(SourceRouting.artistBindings.sorted(by: { $0.key < $1.key }), id: \.key) { artist, source in
-                    bindingRow(
-                        icon: "music.note",
-                        title: artist,
-                        detail: String(format: L("Always use %@ for this artist."), SourceNames.label(source)),
-                        locked: true
-                    )
-                }
-                NavigationLink {
-                    ArtistBindingEditView()
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "person.crop.circle.badge.plus")
-                            .foregroundColor(Theme.accent)
-                        Text(L("Edit artist bindings"))
+                ForEach(prefs.orderedBuiltIn) { info in
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(info.name)
+                                .font(.system(size: 16))
+                            Text(caption(info))
+                                .font(.system(size: 12))
+                                .foregroundColor(Theme.secondaryLabel)
+                        }
+                        Spacer(minLength: 8)
+                        Toggle("", isOn: Binding(
+                            get: { prefs.isEnabled(info.id) },
+                            set: { prefs.setEnabled(info.id, $0) }
+                        ))
+                        .labelsHidden()
                     }
-                    .font(.system(size: 15))
+                    .padding(.vertical, 2)
                 }
+                .onMove { prefs.move(from: $0, to: $1) }
             } header: {
-                Text(L("Source Binding"))
+                HStack {
+                    Text("音乐源")
+                    Spacer()
+                    EditButton()
+                        .font(.system(size: 13))
+                }
             } footer: {
-                Text(L("Each kind of content has one fixed source. The app never switches to a different source, even when playback fails."))
+                Text("点右上角「编辑」后可以拖动调整顺序。同一首歌有多个音源都能播时，排在前的先用；关掉的音源完全不参与解析。")
             }
 
-            // MARK: YouTube 播放方式
-            Section {
-                Picker(selection: Binding(
-                    get: { StreamResolver.videoMode },
-                    set: { StreamResolver.videoMode = $0 }
-                )) {
-                    Text(L("Video")).tag(StreamResolver.VideoPreference.video)
-                    Text(L("Audio")).tag(StreamResolver.VideoPreference.audio)
-                    Text(L("Auto")).tag(StreamResolver.VideoPreference.auto)
-                } label: {
-                    Text(L("YouTube playback"))
-                }
-                .pickerStyle(.segmented)
-            } header: {
-                Text("YouTube")
-            } footer: {
-                Text(L("YouTube serves picture and 130 kbps audio as two separate streams, so you can only have one at a time. Video shows the picture at 96 kbps. Audio keeps the better track and never shows the picture. Auto prefers the better audio and shows the picture when the stream has one."))
-            }
-
-            // MARK: 登录 / 验证
+            // MARK: 2 登录与验证
             Section {
                 ForEach(credentialSources) { info in
                     HStack(spacing: 12) {
@@ -104,12 +87,63 @@ struct DataSourceSettingsView: View {
                     }
                 }
             } header: {
-                Text(L("Sign-in & Verification"))
+                Text("登录与验证")
             } footer: {
-                Text(L("Sign in on the platform's own page inside the app; the resulting Cookie is captured automatically. Melo never sees your password. This unlocks higher quality — it does not change which source a song uses."))
+                Text("在应用内打开平台自己的页面登录，Cookie 自动保存，Melo 不接触你的密码。登录只提升音质、解锁 VIP 曲目，不改变上面的音源顺序。")
             }
 
-            // MARK: 备选音源
+            // MARK: 3 YouTube 播放方式
+            Section {
+                Picker(selection: Binding(
+                    get: { StreamResolver.videoMode },
+                    set: { StreamResolver.videoMode = $0 }
+                )) {
+                    Text("视频").tag(StreamResolver.VideoPreference.video)
+                    Text("音频").tag(StreamResolver.VideoPreference.audio)
+                    Text("自动").tag(StreamResolver.VideoPreference.auto)
+                } label: {
+                    Text("播放方式")
+                }
+                .pickerStyle(.segmented)
+            } header: {
+                Text("YouTube")
+            } footer: {
+                Text("YouTube 的画面和 130k 音频是两条独立的流，同时只能选一条。选「视频」显示画面、音质 96k；选「音频」保留更好的音轨、不显示画面；「自动」优先音质，有画面时也显示。")
+            }
+
+            // MARK: 4 来源绑定
+            Section {
+                bindingRow(
+                    icon: "play.rectangle.fill",
+                    title: "YouTube",
+                    detail: "YouTube 来的歌曲、专辑、歌单和链接，永远用 YouTube，不做替代。",
+                    locked: true
+                )
+                ForEach(SourceRouting.artistBindings.sorted(by: { $0.key < $1.key }), id: \.key) { artist, source in
+                    bindingRow(
+                        icon: "music.note",
+                        title: artist,
+                        detail: String(format: "这位艺人固定用 %@。", SourceNames.label(source)),
+                        locked: true
+                    )
+                }
+                NavigationLink {
+                    ArtistBindingEditView()
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "person.crop.circle.badge.plus")
+                            .foregroundColor(Theme.accent)
+                        Text("编辑艺人绑定")
+                    }
+                    .font(.system(size: 15))
+                }
+            } header: {
+                Text("来源绑定")
+            } footer: {
+                Text("每类内容只固定用一个源，播放失败也不会自动换成别的源。")
+            }
+
+            // MARK: 5 备选音源
             Section {
                 ForEach(AlternativeSources.items, id: \.id) { item in
                     HStack(spacing: 12) {
@@ -127,12 +161,12 @@ struct DataSourceSettingsView: View {
                     }
                 }
             } header: {
-                Text(L("Alternative Sources"))
+                Text("备选音源")
             } footer: {
-                Text(L("Listed for reference only. Not active — currently unused for playback."))
+                Text("仅列出参考，当前不参与播放。")
             }
 
-            // MARK: 自定义源
+            // MARK: 6 自定义源
             Section {
                 Button {
                     customName = ""
@@ -140,7 +174,7 @@ struct DataSourceSettingsView: View {
                     activeSheet = .newCustom
                 } label: {
                     HStack {
-                        Text(L("Add Source"))
+                        Text("添加音源")
                         Spacer()
                         Image(systemName: "plus.circle.fill")
                             .foregroundColor(Theme.accent)
@@ -160,13 +194,13 @@ struct DataSourceSettingsView: View {
                     offsets.map { prefs.customSources[$0].id }.forEach(prefs.removeCustom)
                 }
             } header: {
-                Text(L("Custom Sources"))
+                Text("自定义音源")
             } footer: {
-                Text(L("Template: https://api.example.com/resolve?title={title}&artist={artist}. Returns a plain URL or JSON with url / data.url / play_url."))
+                Text("模板示例：https://api.example.com/resolve?title={title}&artist={artist}，返回纯 URL，或含 url / data.url / play_url 的 JSON。")
             }
         }
         .listStyle(InsetGroupedListStyle())
-        .navigationTitle(L("Sources"))
+        .navigationTitle("音乐源")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $activeSheet) { sheet in
             switch sheet {
@@ -184,6 +218,20 @@ struct DataSourceSettingsView: View {
     /// 需要凭据的源（YouTube / 国内平台 / 歌曲宝）。flachi 用自带凭据，不在这里显示。
     private var credentialSources: [SourcePrefs.SourceInfo] {
         prefs.builtIn.filter { $0.id == "youtube" || $0.id == "gequbao" || $0.login != .none }
+    }
+
+    /// 每个源底下的一行中文说明：告诉用户不登录能听到什么、登录后多什么
+    private func caption(_ info: SourcePrefs.SourceInfo) -> String {
+        switch info.id {
+        case "kugou": return "未登录 320k，登录后可用无损"
+        case "kuwo": return "未登录 320k，登录后可用无损"
+        case "flachi": return "无损 / 320k，用自带凭据"
+        case "netease": return "未登录 128k"
+        case "qq": return "未登录 128k，会员可用无损"
+        case "youtube": return "只播视频曲目，不做替代"
+        case "gequbao": return "最后的兜底，网页播放 128k"
+        default: return info.name
+        }
     }
 
     private func bindingRow(icon: String, title: String, detail: String, locked: Bool) -> some View {
@@ -212,22 +260,22 @@ struct DataSourceSettingsView: View {
         NavigationView {
             Form {
                 Section {
-                    TextField(L("Name"), text: $customName)
-                    TextField(L("Resolve template URL"), text: $customTemplate)
+                    TextField("名称", text: $customName)
+                    TextField("解析接口模板", text: $customTemplate)
                         .autocapitalization(.none)
                         .disableAutocorrection(true)
                 } footer: {
-                    Text(L("Placeholders: {title} {artist} {duration}"))
+                    Text("占位符：{title} {artist} {duration}")
                 }
             }
-            .navigationTitle(L("Add Source"))
+            .navigationTitle("添加音源")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(L("Cancel")) { activeSheet = nil }
+                    Button("取消") { activeSheet = nil }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(L("Add")) {
+                    Button("添加") {
                         prefs.addCustom(name: customName, template: customTemplate)
                         activeSheet = nil
                     }
@@ -240,27 +288,27 @@ struct DataSourceSettingsView: View {
     private func actionText(_ info: SourcePrefs.SourceInfo) -> String {
         let signed = prefs.cookie(info.id) != nil
         if info.login == .verify {
-            return signed ? L("Verified") : L("Verify")
+            return signed ? "已验证" : "去验证"
         }
-        if signed { return L("Signed In") }
-        return info.login == .required ? L("Sign In") : L("Sign In (Optional)")
+        if signed { return "已登录" }
+        return info.login == .required ? "登录" : "登录（可选）"
     }
 
     private func statusText(_ info: SourcePrefs.SourceInfo) -> String {
-        if info.id == "flachi" { return "flac.music.hi.cn · " + L("No sign-in needed") }
+        if info.id == "flachi" { return "flac.music.hi.cn · 无需登录" }
         let signed = prefs.cookie(info.id) != nil
         switch info.login {
         case .none:
-            return L("No sign-in needed")
+            return "无需登录"
         case .required:
-            return signed ? L("Signed in · lossless available") : L("Not signed in · 128 kbps only")
+            return signed ? "已登录 · 可用无损" : "未登录 · 仅 128k"
         case .optional:
             if info.id == "youtube" {
-                return signed ? L("Signed in") : L("Not signed in · still plays")
+                return signed ? "已登录" : "未登录 · 仍可播放"
             }
-            return signed ? L("Signed in · lossless available") : L("Not signed in · 320 kbps available")
+            return signed ? "已登录 · 可用无损" : "未登录 · 可用 320k"
         case .verify:
-            return signed ? L("Verified · direct link available") : L("Not verified · may be blocked")
+            return signed ? "已验证 · 可取直链" : "未验证 · 可能被拦"
         }
     }
 }
@@ -288,15 +336,15 @@ struct ArtistBindingEditView: View {
                     offsets.map { keys[$0] }.forEach(SourceRouting.removeArtist)
                 }
             } header: {
-                Text(L("Pinned Artists"))
+                Text("固定艺人")
             } footer: {
-                Text(L("Songs by these artists always use the pinned source. Add a name to pin it."))
+                Text("这些歌手的歌固定用指定音源。在下面输入名字即可添加。")
             }
 
             Section {
                 HStack {
-                    TextField(L("Artist name"), text: $newArtist)
-                    Button(L("Add")) {
+                    TextField("艺人名", text: $newArtist)
+                    Button("添加") {
                         SourceRouting.addArtist(newArtist)
                         newArtist = ""
                     }
@@ -305,78 +353,7 @@ struct ArtistBindingEditView: View {
             }
         }
         .listStyle(InsetGroupedListStyle())
-        .navigationTitle(L("Artist Bindings"))
+        .navigationTitle("艺人绑定")
         .navigationBarTitleDisplayMode(.inline)
-    }
-}
-
-/// 设置 → 音乐源。
-///
-/// 只做两件事：开关（关掉就完全不参与解析）和拖动排序（同一首歌多个源都能播时，
-/// 排在前的先用）。登录 / 验证这类低频、且涉及跳网页的操作留在子页面「登录与验证」里，
-/// 避免这一页被一堆按钮挤满。
-struct MusicSourcesView: View {
-    @ObservedObject private var prefs = SourcePrefs.shared
-    @State private var editMode: EditMode = .inactive
-
-    var body: some View {
-        List {
-            Section {
-                ForEach(prefs.orderedBuiltIn) { info in
-                    HStack(spacing: 12) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(info.name)
-                                .font(.system(size: 16))
-                            Text(subtitle(info))
-                                .font(.system(size: 12))
-                                .foregroundColor(Theme.secondaryLabel)
-                        }
-                        Spacer()
-                        Toggle("", isOn: Binding(
-                            get: { prefs.isEnabled(info.id) },
-                            set: { prefs.setEnabled(info.id, $0) }
-                        ))
-                        .labelsHidden()
-                    }
-                    .padding(.vertical, 2)
-                }
-                .onMove { prefs.move(from: $0, to: $1) }
-            } header: {
-                Text(L("Music Sources"))
-            } footer: {
-                Text(L("Drag to reorder: when more than one source can play the same song, the one higher in the list wins. A source you turn off is never used for playback."))
-            }
-
-            Section {
-                NavigationLink(destination: DataSourceSettingsView()) {
-                    HStack(spacing: 12) {
-                        Image(systemName: "person.badge.key.fill")
-                            .foregroundColor(Theme.accent)
-                        Text(L("Sign in & verification"))
-                        Spacer()
-                    }
-                }
-            } footer: {
-                Text(L("Logging in raises bitrate and unlocks VIP tracks. It does not change the order above."))
-            }
-        }
-        .listStyle(InsetGroupedListStyle())
-        .navigationTitle(L("Music Sources"))
-        .navigationBarTitleDisplayMode(.inline)
-        .environment(\.editMode, $editMode)
-        .toolbar { EditButton() }
-    }
-
-    private func subtitle(_ info: SourcePrefs.SourceInfo) -> String {
-        switch info.id {
-        case "kugou": return L("320k without login, lossless after login")
-        case "kuwo": return L("320k without login, lossless after login")
-        case "flachi": return L("Lossless / 320k through its own credentials")
-        case "netease": return L("128k without login")
-        case "qq": return L("128k without login, lossless with membership")
-        case "youtube": return L("Video songs only, never substituted")
-        case "gequbao": return L("Last-resort 128k via web playback")
-        default: return info.name
-        }
     }
 }
