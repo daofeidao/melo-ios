@@ -8,7 +8,7 @@ struct LibraryView: View {
     @ObservedObject private var localMusic = LocalMusicStore.shared
 
     @State private var showImport = false
-    @State private var showSettingsSheet = false
+    @State private var showSettings = false
 
     /// 底部「资料库」重选时把导航栈拆回根界面（歌单详情 / 设置页在栈里也一并退掉）
     @ObservedObject private var coordinator = LibraryCoordinator.shared
@@ -80,34 +80,25 @@ struct LibraryView: View {
                 ImportPlaylistView()
             }
             #if !targetEnvironment(macCatalyst)
-            // iOS：**从屏幕右边缘向左滑**打开设置。
-            // 之前用「列表顶部下拉」，它的问题是检测器会绑到别的列表上，
-            // 在设置页里下拉又开一个设置页；改成真正的屏幕边缘手势后，
-            // 只在资料库这一页、且必须从右边缘起手才触发，不存在误绑。
-            // iOS 的系统返回手势在左边缘，这条不冲突。Mac 走全局双指手势。
-            .background(RightEdgeSwipeDetector { showSettingsSheet = true })
-            #endif
-            #if targetEnvironment(macCatalyst)
-            // Mac 用全屏，不用卡片：卡片上两指手势会穿透到下面的栏目，
-            // 界面直接卡死；桌面端弹个居中卡片本身也不合习惯。
-            .fullScreenCover(isPresented: $showSettingsSheet) {
-                NavigationView {
-                    SettingsView()
-                }
-                .navigationViewStyle(StackNavigationViewStyle())
-            }
-            #else
-            .sheet(isPresented: $showSettingsSheet) {
-                NavigationView {
-                    SettingsView()
-                }
-                .navigationViewStyle(StackNavigationViewStyle())
-            }
+            // iOS：在列表顶部继续向下拉，打开设置 —— 和右上角齿轮进的是同一个页面（导航栈推入）。
+            // 只用「自己的那条列表」：找不到自己的 UIScrollView 就放弃重试，绝不退化成全窗口搜索
+            // （那会把设置页自己的列表也绑上，出现在设置页里下拉又开一层的老问题）。
+            .background(TopPullDetector { showSettings = true })
             #endif
             // Mac 两指下滑打开设置：由全局手势层发通知（能真正区分双指）
             .onReceive(NotificationCenter.default.publisher(for: .meloOpenSettings)) { _ in
-                showSettingsSheet = true
+                showSettings = true
             }
+            // 程序化入栈：下拉 / 双指手势 / 烟测都走这一条，和齿轮按钮完全同一个页面，
+            // 不再额外生成 sheet 那种「可下拉关闭、非全屏」的二级页。
+            .background(
+                NavigationLink(isActive: $showSettings) {
+                    SettingsView()
+                } label: {
+                    EmptyView()
+                }
+                .hidden()
+            )
             .onAppear {
                 if SmokeTest.opensImport {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
@@ -116,7 +107,7 @@ struct LibraryView: View {
                 }
                 if SmokeTest.opensSettingsPage {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-                        showSettingsSheet = true
+                        showSettings = true
                     }
                 }
             }
@@ -676,16 +667,15 @@ struct SettingsOverScrollDetector: UIViewRepresentable {
 }
 #endif
 
-/// 资料库页「从屏幕右边缘向左滑打开设置」检测器。
+/// 资料库页「顶部下拉打开设置」检测器。
 ///
-/// 用 `UIScreenEdgePanGestureRecognizer(.right)`：只有真的从屏幕右边缘起手才算数，
-/// 列表上下滚动、普通横滑都不会误触。手势挂在资料库自己这个 UIViewController 的 view 上，
-/// 设置页被推出来之后手势仍留在被盖住的根视图里，不会在设置页上再触发一次
-/// ——这正是之前「在设置页下滑又开一个设置页」的根源。
-struct RightEdgeSwipeDetector: UIViewRepresentable {
-    let onSwipe: () -> Void
+/// 只在资料库这一条列表上监听 contentOffset：找不到自己的 UIScrollView 就一直重试，
+/// 绝不退化成「扫描整个窗口找最深的列表」——那正是以前「在设置页里下拉又开一层」的根因。
+/// 触发条件：正在拖动、且已经拉到顶部之外超过 90pt；2 秒内只触发一次。
+struct TopPullDetector: UIViewRepresentable {
+    let onTrigger: () -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator(onSwipe: onSwipe) }
+    func makeCoordinator() -> Coordinator { Coordinator(onTrigger: onTrigger) }
 
     func makeUIView(context: Context) -> UIView {
         let probe = UIView(frame: .zero)
@@ -695,7 +685,7 @@ struct RightEdgeSwipeDetector: UIViewRepresentable {
     }
 
     func updateUIView(_ probe: UIView, context: Context) {
-        context.coordinator.onSwipe = onSwipe
+        context.coordinator.onTrigger = onTrigger
         DispatchQueue.main.async { context.coordinator.attach(to: probe) }
     }
 
@@ -703,57 +693,60 @@ struct RightEdgeSwipeDetector: UIViewRepresentable {
         coordinator.detach()
     }
 
-    final class Coordinator: NSObject {
-        var onSwipe: () -> Void
-        private weak var host: UIView?
-        private var recognizer: UIScreenEdgePanGestureRecognizer?
+    final class Coordinator {
+        var onTrigger: () -> Void
+        private weak var scrollView: UIScrollView?
+        private var observation: NSKeyValueObservation?
         private var attempts = 0
+        private var lastFire = Date.distantPast
 
-        init(onSwipe: @escaping () -> Void) { self.onSwipe = onSwipe }
+        init(onTrigger: @escaping () -> Void) { self.onTrigger = onTrigger }
 
         func attach(to probe: UIView) {
-            guard recognizer == nil, attempts < 20 else { return }
-            guard let vc = Self.viewController(for: probe) else {
+            guard observation == nil, attempts < 24 else { return }
+            guard let sv = Self.ownScrollView(from: probe) else {
                 attempts += 1
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self, weak probe] in
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self, weak probe] in
                     guard let self = self, let probe = probe else { return }
                     self.attach(to: probe)
                 }
                 return
             }
-            let g = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(handle(_:)))
-            g.edges = .right
-            g.cancelsTouchesInView = false
-            vc.view.addGestureRecognizer(g)
-            host = vc.view
-            recognizer = g
+            scrollView = sv
+            observation = sv.observe(\.contentOffset, options: [.new]) { [weak self] scroll, _ in
+                guard let self = self, scroll.isDragging else { return }
+                guard scroll.contentOffset.y <= -90 else { return }
+                if Date().timeIntervalSince(self.lastFire) < 2 { return }
+                self.lastFire = Date()
+                DispatchQueue.main.async {
+                    Diagnostics.mark("library pull -> open settings")
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    self.onTrigger()
+                }
+            }
         }
 
         func detach() {
-            if let g = recognizer { host?.removeGestureRecognizer(g) }
-            recognizer = nil
-            host = nil
+            observation?.invalidate()
+            observation = nil
+            scrollView = nil
         }
 
-        /// 找到 probe 所属的 UIViewController：沿响应链往上一层层问
-        private static func viewController(for view: UIView) -> UIViewController? {
-            var responder: UIResponder? = view
-            while let current = responder {
-                if let vc = current as? UIViewController { return vc }
-                responder = current.next
+        /// 只向上找：probe 自身 → 逐层父视图，每层只看直接子视图（最多两代）。
+        /// 不扫整棵窗口树，避免把别的页面的列表绑上。
+        private static func ownScrollView(from probe: UIView) -> UIScrollView? {
+            var node: UIView? = probe
+            while let current = node {
+                if let sv = current as? UIScrollView { return sv }
+                for sub in current.subviews {
+                    if let sv = sub as? UIScrollView { return sv }
+                    for sub2 in sub.subviews {
+                        if let sv = sub2 as? UIScrollView { return sv }
+                    }
+                }
+                node = current.superview
             }
             return nil
-        }
-
-        @objc private func handle(_ g: UIScreenEdgePanGestureRecognizer) {
-            guard g.state == .ended else { return }
-            let dx = g.translation(in: host).x
-            let dy = g.translation(in: host).y
-            // 必须明显是「向左」的横滑，斜着划过半屏不算
-            guard dx <= -50, abs(dx) > abs(dy) * 1.2 else { return }
-            Diagnostics.mark("library right edge swipe -> open settings")
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            onSwipe()
         }
     }
 }
