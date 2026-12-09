@@ -12,6 +12,13 @@ struct ChangelogEntry: Identifiable {
 enum Changelog {
     static var entries: [ChangelogEntry] {
         [
+            ChangelogEntry(version: "4.4.4", date: "2026-12-10", notes: [
+                "修「控制中心卡片不显示本 App 图标、点击无落点」：上一版加的 ExternalContentIdentifier 在 iOS 15 上会被当成「外部内容」，系统反而不把会话归属给本 App。已移除，只保留标准队列字段 + beginReceivingRemoteControlEvents。",
+            ]),
+            ChangelogEntry(version: "4.4.3", date: "2026-12-10", notes: [
+                "播放页下拉更跟手：拖动过程改成显式空事务（不再走隐式动画插值），整页位移交给 GPU 合成，不再逐帧重绘模糊底图与歌词；另外整页加了合成组，长按拖动那种发涩感基本没了。",
+                "松手衔接：原来一松手播放页就原地消失，看着很突兀。现在先顺着手指方向滑出屏幕再关闭，快速一甩也会直接关闭（用预测位移判断）。",
+            ]),
             ChangelogEntry(version: "4.4.2", date: "2026-12-10", notes: [
                 "修「锁屏 / 控制中心的正在播放卡片点不进 App」：补上 beginReceivingRemoteControlEvents 声明，并给 Now Playing 补了 ExternalContentIdentifier 与队列序号——缺这两样时，卡片能显示、上下曲也能控制，但系统不认为这个会话「属于」本 App，点击就没有落点。",
             ]),

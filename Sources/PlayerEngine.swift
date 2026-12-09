@@ -1044,9 +1044,10 @@ final class PlayerEngine: ObservableObject {
             MPNowPlayingInfoPropertyElapsedPlaybackTime: elapsed,
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0,
             MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
-            // 让系统能把「这条 Now Playing」关联回本 App：
-            // iOS 15 的锁屏卡片点击跳转依赖这组标识，缺了它有些机型点了没反应。
-            MPNowPlayingInfoPropertyExternalContentIdentifier: track.id,
+            // 只留标准队列信息。
+            // 注意：不要再加 MPNowPlayingInfoPropertyExternalContentIdentifier ——
+            // iOS 15 会把它当成「这条内容属于外部 App / 外部服务」，
+            // 于是不把会话归属给本 App，卡片就不显示 App 图标、点击也没有落点。
             MPNowPlayingInfoPropertyPlaybackQueueIndex: index,
             MPNowPlayingInfoPropertyPlaybackQueueCount: max(queue.count, 1)
         ]

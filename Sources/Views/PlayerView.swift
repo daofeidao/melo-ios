@@ -146,26 +146,46 @@ struct PlayerView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .preferredColorScheme(.dark)
+        // 整页位移交给 GPU 合成：不把子层（模糊底图、歌词、进度条）逐帧重绘，
+        // 否则拖动时每一帧都要重新合成整张播放页，手感就是发涩、不跟手。
+        .compositingGroup()
         .offset(y: offset)
         // Mac 上要能用键盘控制：空格 播放/暂停、左右方向键 切歌。
         // 用零尺寸不可见按钮承载 keyboardShortcut —— Catalyst 会把它转成
         // 系统的 UIKeyCommand；只在播放页挂，不会抢搜索框里的空格。
         .overlay(keyboardShortcuts, alignment: .topLeading)
         .gesture(
-            DragGesture(minimumDistance: 12)
+            DragGesture(minimumDistance: 8)
                 .onChanged { value in
                     // 浮层打开、或浮层刚通过下滑关闭时，不接管下滑
                     guard activeSheet == nil, Date() >= swipeGuardUntil else { return }
-                    if value.translation.height > 0 {
+                    guard value.translation.height > 0 else { return }
+                    // 拖动过程必须「无动画」：交给 SwiftUI 的隐式动画会把每一帧都插值，
+                    // 手感就是拖不动、发黏。这里显式用空事务，位移和手指 1:1。
+                    var t = Transaction()
+                    t.animation = nil
+                    t.disablesAnimations = true
+                    withTransaction(t) {
                         offset = value.translation.height
                     }
                 }
                 .onEnded { value in
                     guard activeSheet == nil, Date() >= swipeGuardUntil else { return }
-                    if value.translation.height > 140 {
-                        close()
+                    // 快速下滑（甩）也算关闭：用预测位移判断，短促一甩就够
+                    let predicted = value.predictedEndTranslation.height
+                    if value.translation.height > 140 || predicted > 280 {
+                        // 衔接：先顺着手指方向滑出屏幕，再真正关闭。
+                        // 直接 close() 会让播放页原地位移一段后瞬间消失，看着很突兀。
+                        let screenHeight = UIScreen.main.bounds.height
+                        withAnimation(.easeIn(duration: 0.18)) {
+                            offset = max(screenHeight, value.translation.height + 240)
+                        }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+                            close()
+                            offset = 0
+                        }
                     } else {
-                        withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+                        withAnimation(.spring(response: 0.3, dampingFraction: 0.9)) {
                             offset = 0
                         }
                     }
