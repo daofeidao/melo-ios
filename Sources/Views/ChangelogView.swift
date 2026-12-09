@@ -12,6 +12,9 @@ struct ChangelogEntry: Identifiable {
 enum Changelog {
     static var entries: [ChangelogEntry] {
         [
+            ChangelogEntry(version: "4.4.1", date: "2026-12-10", notes: [
+                "修「资料库下拉概率性不触发」：三个原因一起处理——① 只在 isDragging 时判定，松手回弹那一下 isDragging 已是 false，拉到阈值后立刻松手就被漏掉，现在松手后有 0.45s 判定窗口；② 冷却从 2s 缩到 0.8s，连续尝试不会被静默挡住；③ 列表重建后旧监听失效，现在会自动重新挂上。",
+            ]),
             ChangelogEntry(version: "4.4.0", date: "2026-12-10", notes: [
                 "新增「跨设备同步（接收）」：设置 → 个人 → 跨设备同步，这台设备会显示二维码与配对码；手机扫码后把音源设置、收藏与自建分类推过来。（手机端的「扫一扫并发送」下一版补）",
                 "修「从备份恢复时点了 JSON 文件没反应」：导入器原来和导出器挂在同一条修饰链上，iOS 15/16 会把其中一个顶掉。现在导入器单独挂在背景层，各走各的。",

@@ -703,11 +703,19 @@ struct TopPullDetector: UIViewRepresentable {
         private var observation: NSKeyValueObservation?
         private var attempts = 0
         private var lastFire = Date.distantPast
+        /// 最近一次「手指真的在拖」的时刻。松手回弹时 isDragging 已经是 false，
+        /// 只靠它判定就会漏掉「拉到阈值后立刻松手」这一瞬间 —— 也就是那个概率性不触发。
+        private var lastDragAt = Date.distantPast
 
         init(onTrigger: @escaping () -> Void) { self.onTrigger = onTrigger }
 
         func attach(to probe: UIView) {
-            guard observation == nil, attempts < 24 else { return }
+            // 已经挂在一条仍在窗口上的列表就不再重复挂；
+            // 列表被重建（切 tab 回来）时旧引用 window 为 nil，要重新找。
+            if observation != nil, let existing = scrollView, existing.window != nil { return }
+            // 旧列表离开了窗口：重置重试计数，重新找这一次的列表
+            if scrollView?.window == nil { attempts = 0 }
+            guard attempts < 24 else { return }
             guard let sv = Self.ownScrollView(from: probe) else {
                 attempts += 1
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self, weak probe] in
@@ -718,9 +726,15 @@ struct TopPullDetector: UIViewRepresentable {
             }
             scrollView = sv
             observation = sv.observe(\.contentOffset, options: [.new]) { [weak self] scroll, _ in
-                guard let self = self, scroll.isDragging else { return }
-
+                guard let self = self else { return }
                 guard LibraryPullSettings.enabled else { return }
+
+                // 拖动中就一直续期；松手后的回弹阶段还有 0.45s 的判定窗口，
+                // 这样「拉到阈值立刻松手」不会被漏掉。
+                if scroll.isDragging || scroll.panGestureRecognizer.state == .changed {
+                    self.lastDragAt = Date()
+                }
+                guard Date().timeIntervalSince(self.lastDragAt) < 0.45 else { return }
 
                 // 触发条件看「大标题被拉下来多少」：等于列表被拉出顶部的距离。
                 //
@@ -737,7 +751,8 @@ struct TopPullDetector: UIViewRepresentable {
                 let t = scroll.panGestureRecognizer.translation(in: scroll)
                 guard abs(t.y) >= abs(t.x) else { return }
 
-                if Date().timeIntervalSince(self.lastFire) < 2 { return }
+                // 冷却从 2 秒缩到 0.8 秒：连续尝试时不会因为上一次而被静默挡住
+                if Date().timeIntervalSince(self.lastFire) < 0.8 { return }
                 self.lastFire = Date()
                 DispatchQueue.main.async {
                     Diagnostics.mark("library pull \(Int(pull))pt >= \(Int(threshold))pt -> open settings")
