@@ -233,8 +233,10 @@ final class MacGestures: NSObject, UIGestureRecognizerDelegate {
 
             let tab = UserDefaults.standard.integer(forKey: "melo.mac.currentTab")
             // 资料库页（tab 2）双指下滑：打开设置；上滑仍是音量。
-            if tab == 2 && velocity.y > 0 {
-                Diagnostics.mark("gesture 2f: library down→open settings")
+            // 必须有一次明显的向下位移（>110pt）才算，轻微下滑不再触发 —— 与 iOS 同一阈值。
+            let pull = recognizer.translation(in: view).y
+            if tab == 2 && velocity.y > 0 && pull > 110 {
+                Diagnostics.mark("gesture 2f: library down \(Int(pull))pt → open settings")
                 NotificationCenter.default.post(name: .meloOpenSettings, object: nil)
                 return
             }

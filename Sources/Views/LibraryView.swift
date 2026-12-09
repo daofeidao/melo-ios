@@ -595,11 +595,30 @@ struct TopPullDetector: UIViewRepresentable {
             scrollView = sv
             observation = sv.observe(\.contentOffset, options: [.new]) { [weak self] scroll, _ in
                 guard let self = self, scroll.isDragging else { return }
-                guard scroll.contentOffset.y <= -90 else { return }
+
+                // 只认「从列表顶部向下长拉」这一种手势。
+                //
+                // 之前这里用绝对偏移 contentOffset.y <= -90 判断：列表本身有
+                // 状态栏 + 搜索栏带来的顶部 inset，静止时 offset 就已经是负数，
+                // 于是任何一次轻微拖动（哪怕横向划、往上滚）都会被当成「拉到 -90」，
+                // 设置页就这么被误触开了 —— 这个 bug 是这么累积下来的。
+                //
+                // 现在改用 pan 的位移（相对手势起点，不受 inset 影响）：
+                //   1) 必须明显向下：> 110pt（下拉刷新的行业阈值约 60–64pt，
+                //      「拉出新页面」是更强的意图，取接近两倍，太浅又会退回到误触）；
+                //   2) 必须基本垂直：横向分量不能超过纵向的 60%；
+                //   3) 必须已经在顶部：否则从列表中间往下拽也会算数。
+                let pan = scroll.panGestureRecognizer
+                let translation = pan.translation(in: scroll)
+                guard translation.y > 110,
+                      abs(translation.x) < translation.y * 0.6 else { return }
+                let topOffset = -scroll.adjustedContentInset.top
+                guard scroll.contentOffset.y <= topOffset + 1 else { return }
+
                 if Date().timeIntervalSince(self.lastFire) < 2 { return }
                 self.lastFire = Date()
                 DispatchQueue.main.async {
-                    Diagnostics.mark("library pull -> open settings")
+                    Diagnostics.mark("library pull \(Int(translation.y))pt -> open settings")
                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                     self.onTrigger()
                 }
