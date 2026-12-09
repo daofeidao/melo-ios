@@ -37,8 +37,8 @@ enum VolumeShortcut {
     /// 允许选择的范围（界面上按这个给选项）
     static let minIntervalFloor = 80
     static let maxIntervalCeiling = 900
-    static let defaultMinMs = 150
-    static let defaultMaxMs = 600
+    static let defaultMinMs = 80
+    static let defaultMaxMs = 300
 
     static var minIntervalMs: Int {
         get {

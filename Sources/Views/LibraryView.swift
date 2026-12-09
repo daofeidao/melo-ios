@@ -136,10 +136,22 @@ struct SettingsView: View {
     @AppStorage(VolumeShortcut.plusIsPreviousKey) private var volumePlusPrevious = true
     /// 下拉触发距离可选项（pt）
     private static let pullDistanceOptions = [60, 70, 80, 90, 100, 110, 120, 140, 160, 180, 200]
+    @State private var volumeMinText = ""
+    @State private var volumeMaxText = ""
 
-    /// 双击间隔可选项（毫秒）：最短 80，最长 900
-    private static let volumeGapOptionsMin = [80, 100, 120, 150, 180, 200, 250, 300]
-    private static let volumeGapOptionsMax = [300, 400, 500, 600, 700, 800, 900]
+    /// 把输入框里的毫秒数写回设置：
+    /// 最短不低于 80、最长不超过 900；两者相等或倒挂时把最长抬到「最短 + 50」。
+    private func commitVolumeGap() {
+        if let v = Int(volumeMinText), volumeMinText.count >= 2 {
+            volumeMinGapMs = min(max(v, VolumeShortcut.minIntervalFloor), VolumeShortcut.maxIntervalCeiling)
+        }
+        if let v = Int(volumeMaxText), volumeMaxText.count >= 2 {
+            volumeMaxGapMs = min(max(v, VolumeShortcut.minIntervalFloor), VolumeShortcut.maxIntervalCeiling)
+        }
+        if volumeMinGapMs >= volumeMaxGapMs {
+            volumeMaxGapMs = min(volumeMinGapMs + 50, VolumeShortcut.maxIntervalCeiling)
+        }
+    }
 
     @AppStorage(LibraryPullSettings.enabledKey) private var pullToSettingsEnabled = true
     @AppStorage(LibraryPullSettings.distanceKey) private var pullToSettingsDistance = LibraryPullSettings.defaultDistance
@@ -247,31 +259,27 @@ struct SettingsView: View {
 
                     // 双击间隔区间：两次按下的间隔必须落在 [最短, 最长] 内才算双击。
                     // 太快是手滑连按（容易误切歌），太慢是两次独立的音量调节（会干扰调音量）。
-                    HStack {
+                    // 数值由用户自己填：最短不低于 80ms，最长不超过 900ms。
+                    HStack(spacing: 6) {
                         Text("双击间隔")
                         Spacer()
-                        Picker("", selection: $volumeMinGapMs) {
-                            ForEach(Self.volumeGapOptionsMin, id: \.self) { ms in
-                                Text("\(ms)").tag(ms)
-                            }
-                        }
-                        .labelsHidden()
-                        .pickerStyle(.menu)
+                        TextField("80", text: $volumeMinText)
+                            .keyboardType(.numberPad)
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 54)
                         Text("–").foregroundColor(Theme.secondaryLabel)
-                        Picker("", selection: $volumeMaxGapMs) {
-                            ForEach(Self.volumeGapOptionsMax, id: \.self) { ms in
-                                Text("\(ms) ms").tag(ms)
-                            }
-                        }
-                        .labelsHidden()
-                        .pickerStyle(.menu)
+                        TextField("300", text: $volumeMaxText)
+                            .keyboardType(.numberPad)
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 54)
+                        Text("ms").foregroundColor(Theme.secondaryLabel)
                     }
-                    .onChange(of: volumeMinGapMs) { value in
-                        if value > volumeMaxGapMs { volumeMaxGapMs = value }
+                    .onAppear {
+                        if volumeMinText.isEmpty { volumeMinText = "\(volumeMinGapMs)" }
+                        if volumeMaxText.isEmpty { volumeMaxText = "\(volumeMaxGapMs)" }
                     }
-                    .onChange(of: volumeMaxGapMs) { value in
-                        if value < volumeMinGapMs { volumeMinGapMs = value }
-                    }
+                    .onChange(of: volumeMinText) { _ in commitVolumeGap() }
+                    .onChange(of: volumeMaxText) { _ in commitVolumeGap() }
                 }
             } header: {
                 Text(L("Playback"))

@@ -12,6 +12,9 @@ struct ChangelogEntry: Identifiable {
 enum Changelog {
     static var entries: [ChangelogEntry] {
         [
+            ChangelogEntry(version: "4.3.2", date: "2026-12-10", notes: [
+                "音量键「双击间隔」改成自己填：两个输入框分别填最短和最长毫秒数，默认 80–300ms；最短不低于 80、最长不超过 900，填反了会自动把最长抬到最短 + 50。",
+            ]),
             ChangelogEntry(version: "4.3.1", date: "2026-12-09", notes: [
                 "修「资料库下拉完全没反应」：上一版把条件堆成四条，其中「列表内容高度必须大于容器高度」在 SwiftUI 的 List 上并不可靠，直接把触发卡死了。现在只保留两条必须的——拉出距离够、方向基本垂直。",
                 "设置新增「快捷手势设置」：资料库下拉打开设置可以单独开关；触发距离可调（60–200pt，默认 90pt）。拉不出来的可以把距离调小，容易误触就调大。",
