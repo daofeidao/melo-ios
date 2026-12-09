@@ -19,6 +19,9 @@ struct SearchView: View {
     /// 点歌曲行里的艺人名 → 程序化跳到艺人页（曲目行本身整行是「播放」，艺人名是独立点击）
     @State private var artistNavTarget: String?
     @State private var artistNavActive = false
+    /// 新建自定义分类
+    @State private var showNewGenre = false
+    @ObservedObject private var customGenres = CustomGenres.shared
 
     @EnvironmentObject private var player: PlayerEngine
     @EnvironmentObject private var library: Library
@@ -71,6 +74,41 @@ struct SearchView: View {
         }
         .navigationViewStyle(StackNavigationViewStyle())
         .id(coordinator.resetToken)
+        .sheet(isPresented: $showNewGenre) {
+            NewGenreSheet { title, queries in
+                customGenres.add(title: title, queries: queries)
+            }
+        }
+    }
+
+    private func genreGroupCard(_ title: String, colorIndex: Int) -> some View {
+        let colors: [Color] = [
+            Color(hex: 0xE0455E), Color(hex: 0x2E7BE0), Color(hex: 0xE08A2E),
+            Color(hex: 0x2EA98A), Color(hex: 0x7B5BD6), Color(hex: 0xC24E8F),
+            Color(hex: 0x8A6D3B), Color(hex: 0x3B7F8A), Color(hex: 0x6B5BD6), Color(hex: 0xAA5C3C)
+        ]
+        return Text(title)
+            .font(.system(size: 15, weight: .semibold))
+            .foregroundColor(.white)
+            .lineLimit(1)
+            .frame(maxWidth: .infinity, minHeight: 60, alignment: .leading)
+            .padding(.horizontal, 12)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(colors[colorIndex % colors.count].opacity(0.9))
+            )
+    }
+
+    private func plusGenreCard() -> some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Theme.secondaryLabel.opacity(0.45),
+                              style: StrokeStyle(lineWidth: 1.2, dash: [4, 3]))
+            Image(systemName: "plus")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundColor(Theme.secondaryLabel)
+        }
+        .frame(maxWidth: .infinity, minHeight: 60)
     }
 
     private var searchField: some View {
@@ -333,6 +371,34 @@ struct SearchView: View {
                             }
                             .buttonStyle(PlainButtonStyle())
                         }
+                        // 年代 / 中医：平台没有官方分类，按一组关键词搜歌单
+                        ForEach(Array(GenreGroup.presets.enumerated()), id: \.element.id) { index, group in
+                            NavigationLink(destination: GenreGroupView(group: group)) {
+                                genreGroupCard(group.title, colorIndex: index + 6)
+                            }
+                            .buttonStyle(PlainButtonStyle())
+                        }
+                        // 用户自建分类
+                        ForEach(Array(customGenres.groups.enumerated()), id: \.element.id) { index, group in
+                            NavigationLink(destination: GenreGroupView(group: group)) {
+                                genreGroupCard(group.title, colorIndex: index + 8)
+                            }
+                            .buttonStyle(PlainButtonStyle())
+                            .contextMenu {
+                                Button(role: .destructive) {
+                                    customGenres.remove(group)
+                                } label: {
+                                    Text("删除这个分类")
+                                }
+                            }
+                        }
+                        // + 新建分类
+                        Button {
+                            showNewGenre = true
+                        } label: {
+                            plusGenreCard()
+                        }
+                        .buttonStyle(PlainButtonStyle())
                     }
                 }
                 .padding(.horizontal, 16)
@@ -611,5 +677,217 @@ struct SearchView: View {
                 youtubeNote = L("YouTube is not reachable on this network.")
             }
         }
+    }
+}
+
+// MARK: - 年代 / 中医 / 自定义分类
+
+/// 一个分类：标题 + 若干搜索词。
+/// 与老的 PlaylistGenre 不同，它不是单个网易云分类，而是「一组歌单关键词」：
+/// 点进去会按关键词逐个搜歌单，分节展示，所以能表达「年代」「中医」这种
+/// 平台没有官方分类、但用户明确想要的集合。
+struct GenreGroup: Identifiable, Hashable, Codable {
+    let id: String
+    var title: String
+    var queries: [String]
+    var isCustom: Bool = false
+
+    /// 内置分类：年代 / 中医。关键词特意写得短，网易云的歌单搜索对长词很不友好。
+    static let presets: [GenreGroup] = [
+        GenreGroup(id: "decades", title: "年代", queries: [
+            "60后经典老歌", "70后经典老歌", "80后经典老歌", "90后经典老歌", "怀旧老歌"
+        ]),
+        GenreGroup(id: "tcm", title: "中医", queries: [
+            "中医养生音乐", "五音疗法", "五腧穴歌", "方剂学方歌", "中药歌", "中药名"
+        ])
+    ]
+}
+
+/// 用户自建分类（分类网格最后那个「+」）。
+/// 只存名称与关键词，歌单本身还是实时搜，避免缓存过期后点进去全是死链。
+final class CustomGenres: ObservableObject {
+    static let shared = CustomGenres()
+
+    @Published private(set) var groups: [GenreGroup] = []
+    private let key = "melo.customGenres"
+    private let lock = NSLock()
+
+    init() { reload() }
+
+    private func reload() {
+        guard let data = UserDefaults.standard.data(forKey: key),
+              let list = try? JSONDecoder().decode([GenreGroup].self, from: data) else {
+            groups = []
+            return
+        }
+        groups = list
+    }
+
+    private func persist() {
+        if let data = try? JSONEncoder().encode(groups) {
+            UserDefaults.standard.set(data, forKey: key)
+        }
+    }
+
+    func add(title: String, queries: [String]) {
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanQueries = queries
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !cleanTitle.isEmpty, !cleanQueries.isEmpty else { return }
+        let group = GenreGroup(
+            id: "custom-" + UUID().uuidString,
+            title: cleanTitle,
+            queries: cleanQueries,
+            isCustom: true
+        )
+        groups.append(group)
+        persist()
+        objectWillChange.send()
+    }
+
+    func remove(_ group: GenreGroup) {
+        groups.removeAll { $0.id == group.id }
+        persist()
+        objectWillChange.send()
+    }
+}
+
+/// 分类详情：按关键词分节列出歌单。
+struct GenreGroupView: View {
+    let group: GenreGroup
+
+    @State private var sections: [(query: String, lists: [ExternalPlaylist])] = []
+    @State private var loading = true
+    @State private var error: String?
+
+    private let columns = [GridItem(.adaptive(minimum: 148), spacing: 14)]
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                if loading {
+                    ProgressView().frame(maxWidth: .infinity).padding(.top, 48)
+                } else if sections.allSatisfy({ $0.lists.isEmpty }) {
+                    ErrorBanner(message: error ?? L("Nothing here yet")) {
+                        Task { await load() }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 24)
+                } else {
+                    ForEach(sections, id: \.query) { section in
+                        if !section.lists.isEmpty {
+                            VStack(alignment: .leading, spacing: 10) {
+                                SectionHeader(title: section.query)
+                                LazyVGrid(columns: columns, spacing: 18) {
+                                    ForEach(section.lists) { item in
+                                        NavigationLink(destination: RemotePlaylistView(
+                                            platform: item.platform,
+                                            playlistID: item.playlistID,
+                                            name: item.name,
+                                            cover: item.cover
+                                        )) {
+                                            card(item)
+                                        }
+                                        .buttonStyle(PlainButtonStyle())
+                                    }
+                                }
+                            }
+                            .padding(.horizontal, 16)
+                        }
+                    }
+                }
+            }
+            .padding(.top, 10)
+            .padding(.bottom, Layout.contentBottomInset)
+        }
+        .navigationTitle(group.title)
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await load() }
+    }
+
+    private func card(_ item: ExternalPlaylist) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ArtworkView(url: item.cover, size: 148, corner: 7)
+                .shadow(color: .black.opacity(0.10), radius: 6, y: 2)
+            Text(item.name)
+                .font(.system(size: 14, weight: .semibold))
+                .lineLimit(2)
+                .frame(height: 36, alignment: .top)
+            Text(item.subtitle.isEmpty ? item.platform.label : item.subtitle)
+                .font(.system(size: 12))
+                .foregroundColor(Theme.secondaryLabel)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func load() async {
+        await MainActor.run { loading = true; error = nil }
+        var result: [(String, [ExternalPlaylist])] = []
+        var firstError: String?
+        // 逐个搜：并发 6 个请求容易被网易云限流（-462），串行也就几秒
+        for q in group.queries {
+            do {
+                let list = try await HotPlaylists.searchPlaylists(query: q, limit: 12)
+                result.append((q, list))
+            } catch {
+                if firstError == nil { firstError = error.localizedDescription }
+                result.append((q, []))
+            }
+        }
+        // 先落成不可变副本，再交给主线程：直接捕获 var 会触发并发检查
+        let finalSections = result.map { (query: $0.0, lists: $0.1) }
+        let finalError = firstError
+        await MainActor.run {
+            sections = finalSections
+            error = finalError
+            loading = false
+        }
+    }
+}
+
+/// 新建自定义分类：名称 + 若干关键词（逗号或换行分隔）
+struct NewGenreSheet: View {
+    @Environment(\.presentationMode) private var presentationMode
+    let onSave: (String, [String]) -> Void
+
+    @State private var title = ""
+    @State private var keywords = ""
+
+    var body: some View {
+        NavigationView {
+            Form {
+                Section {
+                    TextField("分类名称（例：睡前 / 通勤 / 粤语老歌）", text: $title)
+                }
+                Section {
+                    TextEditor(text: $keywords)
+                        .frame(minHeight: 120)
+                } header: {
+                    Text("关键词（每行一个，或逗号分隔）")
+                } footer: {
+                    Text("分类里显示的是按这些关键词搜到的歌单，每行一组。例：中医养生音乐、五音疗法。")
+                }
+            }
+            .navigationTitle("新建分类")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { presentationMode.wrappedValue.dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") {
+                        let parts = keywords
+                            .split(whereSeparator: { $0 == "," || $0 == "，" || $0 == "\n" })
+                            .map { String($0) }
+                        onSave(title, parts)
+                        presentationMode.wrappedValue.dismiss()
+                    }
+                    .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || keywords.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+        .navigationViewStyle(StackNavigationViewStyle())
     }
 }
