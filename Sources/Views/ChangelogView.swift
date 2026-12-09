@@ -12,6 +12,10 @@ struct ChangelogEntry: Identifiable {
 enum Changelog {
     static var entries: [ChangelogEntry] {
         [
+            ChangelogEntry(version: "4.4.0", date: "2026-12-10", notes: [
+                "新增「跨设备同步（接收）」：设置 → 个人 → 跨设备同步，这台设备会显示二维码与配对码；手机扫码后把音源设置、收藏与自建分类推过来。（手机端的「扫一扫并发送」下一版补）",
+                "修「从备份恢复时点了 JSON 文件没反应」：导入器原来和导出器挂在同一条修饰链上，iOS 15/16 会把其中一个顶掉。现在导入器单独挂在背景层，各走各的。",
+            ]),
             ChangelogEntry(version: "4.3.4", date: "2026-12-10", notes: [
                 "修「音乐源拖不动」（第三次，这次找到真因）：SwiftUI 的 editMode 只能挂在 List 上，挂在 Section 上不起作用——前两版就是这么空的。现在整页开启编辑态，音乐源每行右侧有系统拖动把手，按住行也能直接拖。为配合编辑态，「编辑艺人绑定」改成以卡片方式打开。",
                 "快捷手势的「触发距离」也改成自己填：默认 120pt，可填 40–300pt，不再是固定选项。",

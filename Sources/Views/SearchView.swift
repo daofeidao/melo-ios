@@ -798,6 +798,13 @@ final class CustomGenres: ObservableObject {
         objectWillChange.send()
     }
 
+    /// 整体替换（跨设备同步用）
+    func replaceAll(_ new: [GenreGroup]) {
+        groups = new
+        persist()
+        objectWillChange.send()
+    }
+
     func remove(_ group: GenreGroup) {
         groups.removeAll { $0.id == group.id }
         persist()

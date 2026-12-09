@@ -160,6 +160,7 @@ struct SettingsView: View {
         }
     }
 
+    @State private var showPairing = false
     @AppStorage(LibraryPullSettings.enabledKey) private var pullToSettingsEnabled = true
     @AppStorage(LibraryPullSettings.distanceKey) private var pullToSettingsDistance = LibraryPullSettings.defaultDistance
     @AppStorage(VolumeShortcut.minIntervalKey) private var volumeMinGapMs = VolumeShortcut.defaultMinMs
@@ -292,6 +293,30 @@ struct SettingsView: View {
                 Text(L("Playback"))
             } footer: {
                 Text(L("Double-press volume up for the previous track, volume down for the next one. Works while a track is playing; the volume itself is put back where it was.") + "\n两次按键的间隔要落在上面的区间内才算双击：太快是误触，太慢是两次独立的音量调节，都不会切歌。默认 80–300ms，可填 80–900ms。")
+            }
+
+            // 跨设备同步（接收端）：显示二维码，手机扫码把设置与收藏推过来
+            Section {
+                Button {
+                    showPairing = true
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "qrcode")
+                            .foregroundColor(Theme.accent)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("跨设备同步")
+                            Text("让手机扫码，把设置、收藏与自建分类同步到这台设备")
+                                .font(.system(size: 12))
+                                .foregroundColor(Theme.secondaryLabel)
+                        }
+                        Spacer()
+                    }
+                }
+            } header: {
+                Text("个人")
+            }
+            .sheet(isPresented: $showPairing) {
+                PairingReceiveView()
             }
 
             // 快捷手势设置：资料库下拉打开设置（可开关 + 可调距离）
@@ -497,19 +522,25 @@ struct SettingsView: View {
                 )
             }
         }
-        // 允许类型放宽一点：有些机器上导出的文件没有 .json 扩展名，
-        // 只给 .json 的话它在文件选择器里是灰的，看起来就像「没法恢复」
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.json, .data, .plainText]) { result in
-            switch result {
-            case .success(let url):
-                restore(from: url)
-            case .failure(let error):
-                show(
-                    title: L("Backup & Restore"),
-                    message: String(format: L("Restore failed: %@"), error.localizedDescription)
-                )
+        // 导入器不再和 fileExporter 挂在同一条修饰链上：
+        // 两者同时挂在一个视图时，iOS 15/16 会把其中一个顶掉，
+        // 表现就是「点了文件没任何反应」。挪到 background 上各走各的。
+        .background(
+            Color.clear.fileImporter(
+                isPresented: $importing,
+                allowedContentTypes: [.json, .data, .plainText]
+            ) { result in
+                switch result {
+                case .success(let url):
+                    restore(from: url)
+                case .failure(let error):
+                    show(
+                        title: L("Backup & Restore"),
+                        message: String(format: L("Restore failed: %@"), error.localizedDescription)
+                    )
+                }
             }
-        }
+        )
         .alert(
             updateOffer.map { String(format: L("New version %@"), $0.version) } ?? "",
             isPresented: Binding(
