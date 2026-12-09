@@ -1043,7 +1043,12 @@ final class PlayerEngine: ObservableObject {
             MPMediaItemPropertyPlaybackDuration: max(duration, Double(track.duration)),
             MPNowPlayingInfoPropertyElapsedPlaybackTime: elapsed,
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0,
-            MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue
+            MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
+            // 让系统能把「这条 Now Playing」关联回本 App：
+            // iOS 15 的锁屏卡片点击跳转依赖这组标识，缺了它有些机型点了没反应。
+            MPNowPlayingInfoPropertyExternalContentIdentifier: track.id,
+            MPNowPlayingInfoPropertyPlaybackQueueIndex: index,
+            MPNowPlayingInfoPropertyPlaybackQueueCount: max(queue.count, 1)
         ]
         if let album = track.album, !album.isEmpty {
             info[MPMediaItemPropertyAlbumTitle] = album
@@ -1082,6 +1087,12 @@ final class PlayerEngine: ObservableObject {
         } catch {
             Diagnostics.mark("np-session: setActive failed \(error.localizedDescription)")
         }
+        #if !targetEnvironment(macCatalyst)
+        // 声明「本 App 参与远程控制」。iOS 7 之后多数场景由 MPRemoteCommandCenter 自动处理，
+        // 但「从锁屏/控制中心的正在播放卡片点回 App」这个交互在部分 iOS 15 机型上仍依赖它，
+        // 少这一句就表现为：歌词封面都在、上下曲也能控制，就是点不进 App。
+        UIApplication.shared.beginReceivingRemoteControlEvents()
+        #endif
         let commands = MPRemoteCommandCenter.shared()
         Diagnostics.mark("np-session: cat=\(session.category.rawValue)"
             + " opt=\(session.categoryOptions.rawValue)"

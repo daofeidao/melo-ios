@@ -12,6 +12,9 @@ struct ChangelogEntry: Identifiable {
 enum Changelog {
     static var entries: [ChangelogEntry] {
         [
+            ChangelogEntry(version: "4.4.2", date: "2026-12-10", notes: [
+                "修「锁屏 / 控制中心的正在播放卡片点不进 App」：补上 beginReceivingRemoteControlEvents 声明，并给 Now Playing 补了 ExternalContentIdentifier 与队列序号——缺这两样时，卡片能显示、上下曲也能控制，但系统不认为这个会话「属于」本 App，点击就没有落点。",
+            ]),
             ChangelogEntry(version: "4.4.1", date: "2026-12-10", notes: [
                 "修「资料库下拉概率性不触发」：三个原因一起处理——① 只在 isDragging 时判定，松手回弹那一下 isDragging 已是 false，拉到阈值后立刻松手就被漏掉，现在松手后有 0.45s 判定窗口；② 冷却从 2s 缩到 0.8s，连续尝试不会被静默挡住；③ 列表重建后旧监听失效，现在会自动重新挂上。",
             ]),
