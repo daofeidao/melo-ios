@@ -66,7 +66,9 @@ struct GenrePlaylistsView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var cacheKey: String { "genre://(genre.cat)" }
+    private var cacheKey: String {
+        "genre:" + genre.cat
+    }
 
     private func load() async {
         if items.isEmpty, let cached = ListCache.shared.load([ExternalPlaylist].self, key: cacheKey), !cached.isEmpty {

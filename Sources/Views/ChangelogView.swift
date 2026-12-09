@@ -12,6 +12,9 @@ struct ChangelogEntry: Identifiable {
 enum Changelog {
     static var entries: [ChangelogEntry] {
         [
+            ChangelogEntry(version: "4.3.3", date: "2026-12-10", notes: [
+                "修「分类下所有歌单打开都是同一首歌（柴可夫斯基）」：这是上一版加缓存时把缓存键写成了固定字符串，所有歌单共用一个缓存槽，于是第一个歌单的内容被当成全部。缓存键已改成「平台 + 歌单 id」，各歌单互不干扰；旧的错误缓存不会再被读到。",
+            ]),
             ChangelogEntry(version: "4.3.2", date: "2026-12-10", notes: [
                 "音量键「双击间隔」改成自己填：两个输入框分别填最短和最长毫秒数，默认 80–300ms；最短不低于 80、最长不超过 900，填反了会自动把最长抬到最短 + 50。",
             ]),

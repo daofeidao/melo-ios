@@ -148,7 +148,9 @@ struct RemotePlaylistView: View {
         }
     }
 
-    private var cacheKey: String { "pl://(platform.rawValue)://(playlistID)" }
+    private var cacheKey: String {
+        "pl:" + platform.rawValue + ":" + playlistID
+    }
 
     private func load() async {
         // 先上缓存：退出再进不再白屏转圈
