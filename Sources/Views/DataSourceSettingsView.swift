@@ -28,6 +28,7 @@ struct DataSourceSettingsView: View {
     }
 
     @State private var activeSheet: ActiveSheet?
+    @State private var showArtistBinding = false
     @State private var customName = ""
     @State private var customTemplate = ""
     /// iOS 16+：交给 ForEach(editActions:) 的绑定数组，拖完写回 SourcePrefs
@@ -49,7 +50,6 @@ struct DataSourceSettingsView: View {
             } footer: {
                 Text("按住任意一行就能拖动调整顺序（行右侧也有拖动把手），不用先点「编辑」。同一首歌有多个音源都能播时，排在前的先用；关掉的音源完全不参与解析。右侧按钮是各平台的登录 / 验证，只影响音质与 VIP 曲目，不改变这里的顺序。")
             }
-            .environment(\.editMode, .constant(.active))
 
             // MARK: 3 YouTube 播放方式
             Section {
@@ -86,8 +86,8 @@ struct DataSourceSettingsView: View {
                         locked: true
                     )
                 }
-                NavigationLink {
-                    ArtistBindingEditView()
+                Button {
+                    showArtistBinding = true
                 } label: {
                     HStack(spacing: 8) {
                         Image(systemName: "person.crop.circle.badge.plus")
@@ -159,12 +159,18 @@ struct DataSourceSettingsView: View {
             }
         }
         .listStyle(InsetGroupedListStyle())
+        // editMode 只能挂在 List 上才生效（挂在 Section 上不起作用，前两次就是这么空的）
+        .environment(\.editMode, .constant(.active))
         .onAppear { syncOrderFromPrefs() }
         .onChange(of: ordered.map(\.id)) { _ in
             prefs.setOrder(ordered.map(\.id))
         }
         .navigationTitle("音乐源")
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showArtistBinding) {
+            NavigationView { ArtistBindingEditView() }
+                .navigationViewStyle(StackNavigationViewStyle())
+        }
         .sheet(item: $activeSheet) { sheet in
             switch sheet {
             case .webLogin(let info):

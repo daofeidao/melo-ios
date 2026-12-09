@@ -12,6 +12,11 @@ struct ChangelogEntry: Identifiable {
 enum Changelog {
     static var entries: [ChangelogEntry] {
         [
+            ChangelogEntry(version: "4.3.4", date: "2026-12-10", notes: [
+                "修「音乐源拖不动」（第三次，这次找到真因）：SwiftUI 的 editMode 只能挂在 List 上，挂在 Section 上不起作用——前两版就是这么空的。现在整页开启编辑态，音乐源每行右侧有系统拖动把手，按住行也能直接拖。为配合编辑态，「编辑艺人绑定」改成以卡片方式打开。",
+                "快捷手势的「触发距离」也改成自己填：默认 120pt，可填 40–300pt，不再是固定选项。",
+                "音量键双击间隔的说明里补了默认值（80–300ms）。",
+            ]),
             ChangelogEntry(version: "4.3.3", date: "2026-12-10", notes: [
                 "修「分类下所有歌单打开都是同一首歌（柴可夫斯基）」：这是上一版加缓存时把缓存键写成了固定字符串，所有歌单共用一个缓存槽，于是第一个歌单的内容被当成全部。缓存键已改成「平台 + 歌单 id」，各歌单互不干扰；旧的错误缓存不会再被读到。",
             ]),

@@ -136,8 +136,15 @@ struct SettingsView: View {
     @AppStorage(VolumeShortcut.plusIsPreviousKey) private var volumePlusPrevious = true
     /// 下拉触发距离可选项（pt）
     private static let pullDistanceOptions = [60, 70, 80, 90, 100, 110, 120, 140, 160, 180, 200]
+    @State private var pullDistanceText = ""
     @State private var volumeMinText = ""
     @State private var volumeMaxText = ""
+
+    /// 把下拉触发距离写回设置：40–300pt
+    private func commitPullDistance() {
+        guard pullDistanceText.count >= 2, let v = Int(pullDistanceText) else { return }
+        pullToSettingsDistance = min(max(v, 40), 300)
+    }
 
     /// 把输入框里的毫秒数写回设置：
     /// 最短不低于 80、最长不超过 900；两者相等或倒挂时把最长抬到「最短 + 50」。
@@ -284,29 +291,31 @@ struct SettingsView: View {
             } header: {
                 Text(L("Playback"))
             } footer: {
-                Text(L("Double-press volume up for the previous track, volume down for the next one. Works while a track is playing; the volume itself is put back where it was.") + "\n两次按键的间隔要落在上面的区间内才算双击：太快是误触，太慢是两次独立的音量调节，都不会切歌。")
+                Text(L("Double-press volume up for the previous track, volume down for the next one. Works while a track is playing; the volume itself is put back where it was.") + "\n两次按键的间隔要落在上面的区间内才算双击：太快是误触，太慢是两次独立的音量调节，都不会切歌。默认 80–300ms，可填 80–900ms。")
             }
 
             // 快捷手势设置：资料库下拉打开设置（可开关 + 可调距离）
             Section {
                 Toggle("资料库下拉打开设置", isOn: $pullToSettingsEnabled)
                 if pullToSettingsEnabled {
-                    HStack {
+                    HStack(spacing: 6) {
                         Text("触发距离")
                         Spacer()
-                        Picker("", selection: $pullToSettingsDistance) {
-                            ForEach(Self.pullDistanceOptions, id: \.self) { d in
-                                Text("\(d) pt").tag(d)
-                            }
-                        }
-                        .labelsHidden()
-                        .pickerStyle(.menu)
+                        TextField("120", text: $pullDistanceText)
+                            .keyboardType(.numberPad)
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 56)
+                        Text("pt").foregroundColor(Theme.secondaryLabel)
                     }
+                    .onAppear {
+                        if pullDistanceText.isEmpty { pullDistanceText = "\(pullToSettingsDistance)" }
+                    }
+                    .onChange(of: pullDistanceText) { _ in commitPullDistance() }
                 }
             } header: {
                 Text("快捷手势设置")
             } footer: {
-                Text("在资料库列表顶部继续向下拉，把「资料库」这几个字拉离顶部超过设定距离，就会打开设置。距离调大更不容易误触，调小更容易触发；关掉开关则完全不会触发。")
+                Text("在资料库列表顶部继续向下拉，把「资料库」这几个字拉离顶部超过设定距离，就会打开设置。默认 120pt：调大更不容易误触，调小更容易触发；可填 40–300pt。关掉开关则完全不会触发。")
             }
             #endif
 
@@ -625,7 +634,7 @@ struct SettingsView: View {
 enum LibraryPullSettings {
     static let enabledKey = "melo.libraryPull.enabled"
     static let distanceKey = "melo.libraryPull.distance"
-    static let defaultDistance = 90
+    static let defaultDistance = 120
 
     static var enabled: Bool {
         (UserDefaults.standard.object(forKey: enabledKey) as? Bool) ?? true
