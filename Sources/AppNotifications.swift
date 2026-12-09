@@ -21,6 +21,8 @@ extension Notification.Name {
     static let meloRefreshKeyCommands = Notification.Name("melo.refreshKeyCommands")
     /// Mac 两指上滑打开播放页「播放源」面板
     static let meloOpenPlayerSource = Notification.Name("melo.openPlayerSource")
+    /// Mac 两指上滑（鼠标在左侧区域）打开「播放清单」面板
+    static let meloOpenPlayerLibrary = Notification.Name("melo.openPlayerLibrary")
     /// Mac 在资料库页两指下滑打开「设置」
     static let meloOpenSettings = Notification.Name("melo.openSettings")
     /// 播放页点艺人名 → 全局跳到艺人页（任何 tab 都能接，不再只依赖「现在就听」）

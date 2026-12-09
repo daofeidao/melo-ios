@@ -176,22 +176,29 @@ struct PlayerView: View {
         // 非活跃态（左上角红绿灯变灰），且卡片外的点击传不进来，点界外关不掉。
         // 改成自己的全屏浮层：暗化背景点一下就关，卡片尺寸随窗口自适应，没有失活问题。
         .overlay {
-            if let sheet = activeSheet {
-                ZStack {
-                    Color.black.opacity(0.55)
-                        .ignoresSafeArea()
-                        .contentShape(Rectangle())
-                        .onTapGesture { activeSheet = nil }
-                    sheetContent(sheet)
-                        .environment(\.meloSheetClose, { activeSheet = nil })
-                        .frame(maxWidth: 560, maxHeight: 600)
-                        .background(Color(hex: 0x1C1C1E))
-                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        .shadow(color: Color.black.opacity(0.45), radius: 24, y: 10)
-                        .padding(40)
+            // 尺寸随窗口走：Mac 大窗口 / 车机 / 平板不再固定 560×600，
+            // 手机（窄窗口）依然按 0.72 缩到合适宽度。
+            GeometryReader { geo in
+                if let sheet = activeSheet {
+                    ZStack {
+                        Color.black.opacity(0.55)
+                            .ignoresSafeArea()
+                            .contentShape(Rectangle())
+                            .onTapGesture { activeSheet = nil }
+                        sheetContent(sheet)
+                            .environment(\.meloSheetClose, { activeSheet = nil })
+                            .frame(
+                                maxWidth: min(760, max(420, geo.size.width * 0.72)),
+                                maxHeight: min(780, max(420, geo.size.height * 0.82))
+                            )
+                            .background(Color(hex: 0x1C1C1E))
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .shadow(color: Color.black.opacity(0.45), radius: 24, y: 10)
+                            .padding(32)
+                    }
+                    .transition(.opacity)
+                    .zIndex(1000)
                 }
-                .transition(.opacity)
-                .zIndex(1000)
             }
         }
         #else
@@ -211,8 +218,12 @@ struct PlayerView: View {
             player.sheetOpen = (newValue != nil)
         }
         .onReceive(NotificationCenter.default.publisher(for: .meloOpenPlayerSource)) { _ in
-            // Mac 两指上滑打开「播放源」面板
+            // Mac 两指上滑（鼠标在中/右区域）打开「播放源」面板
             activeSheet = .sources
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .meloOpenPlayerLibrary)) { _ in
+            // Mac 两指上滑（鼠标在左侧区域）打开「播放清单」面板
+            activeSheet = .library
         }
         .onDisappear {
             offset = 0

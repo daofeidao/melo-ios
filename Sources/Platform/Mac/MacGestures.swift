@@ -212,8 +212,16 @@ final class MacGestures: NSObject, UIGestureRecognizerDelegate {
                     Diagnostics.mark("gesture 2f: down→close")
                     PlayerEngine.shared.opensFullPlayer = false
                 } else {
-                    Diagnostics.mark("gesture 2f: up→open sources")
-                    NotificationCenter.default.post(name: .meloOpenPlayerSource, object: nil)
+                    // 上滑打开浮层，按鼠标位置分区：
+                    // 左侧 1/3 → 播放清单（历史 + 待播）；中间和右侧 → 音乐源。
+                    // 两者互斥，避免「想开清单却开了音源」。
+                    let point = recognizer.location(in: view)
+                    let leftZone = point.x < view.bounds.width / 3
+                    Diagnostics.mark("gesture 2f: up→\(leftZone ? "playlist" : "sources")")
+                    NotificationCenter.default.post(
+                        name: leftZone ? .meloOpenPlayerLibrary : .meloOpenPlayerSource,
+                        object: nil
+                    )
                 }
                 return
             }
