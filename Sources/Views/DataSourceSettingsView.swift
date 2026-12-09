@@ -30,34 +30,26 @@ struct DataSourceSettingsView: View {
     @State private var activeSheet: ActiveSheet?
     @State private var customName = ""
     @State private var customTemplate = ""
-    /// 正在被拖动的音源 id（长按抬起后用于换位判定）
-    @State private var draggingID: String?
-    /// 拖动中的位移（跟随手指）与上一次的累计位移
-    @State private var dragDelta: CGFloat = 0
-    @State private var lastTranslation: CGFloat = 0
-    /// 每行实测高度，用来算「跨过几行」
-    @State private var rowHeights: [String: CGFloat] = [:]
+    /// iOS 16+：交给 ForEach(editActions:) 的绑定数组，拖完写回 SourcePrefs
+    @State private var ordered: [SourcePrefs.SourceInfo] = []
 
     var body: some View {
         List {
-            // MARK: 1 音乐源（开关 + 登录 / 验证 + 长按拖动排序）
+            // MARK: 1 音乐源（开关 + 登录 / 验证 + 系统级拖动排序）
             Section {
-                ForEach(prefs.orderedBuiltIn) { info in
-                    sourceRow(info)
-                        .background(
-                            GeometryReader { proxy in
-                                Color.clear.preference(
-                                    key: SourceRowHeightKey.self,
-                                    value: [info.id: proxy.size.height]
-                                )
-                            }
-                        )
-                        .offset(y: draggingID == info.id ? dragDelta : 0)
-                        .zIndex(draggingID == info.id ? 1 : 0)
-                        .shadow(color: .black.opacity(draggingID == info.id ? 0.18 : 0),
-                                radius: draggingID == info.id ? 10 : 0,
-                                y: draggingID == info.id ? 4 : 0)
-                        .highPriorityGesture(dragGesture(for: info))
+                if #available(iOS 16.0, *) {
+                    // 官方做法：把绑定交给 ForEach，并声明 editActions: .move。
+                    // 系统自动合成「长按抬起 → 跟手拖动 → 其它行让位 → 震动」这套交互，
+                    // 不需要 EditMode、不需要编辑按钮，也不会像自研手势那样和 List 抢事件卡死。
+                    ForEach($ordered, editActions: .move) { $info in
+                        sourceRow(info)
+                    }
+                } else {
+                    // iOS 15：只能靠编辑态里的 onMove，交互与上面一致但没有动画细节
+                    ForEach(prefs.orderedBuiltIn) { info in
+                        sourceRow(info)
+                    }
+                    .onMove { prefs.move(from: $0, to: $1) }
                 }
             } header: {
                 Text("音乐源")
@@ -173,7 +165,10 @@ struct DataSourceSettingsView: View {
             }
         }
         .listStyle(InsetGroupedListStyle())
-        .onPreferenceChange(SourceRowHeightKey.self) { rowHeights = $0 }
+        .onAppear { syncOrderFromPrefs() }
+        .onChange(of: ordered.map(\.id)) { _ in
+            prefs.setOrder(ordered.map(\.id))
+        }
         .navigationTitle("音乐源")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $activeSheet) { sheet in
@@ -215,56 +210,6 @@ struct DataSourceSettingsView: View {
             .labelsHidden()
         }
         .padding(.vertical, 2)
-    }
-
-    /// 长按抬起 → 跟手拖动 → 跨过一行就换位。
-    ///
-    /// 不用系统拖放（onDrag/onDrop）：那套只有半透明拖拽预览，行本身不会跟着手指走，
-    /// 手感是「拖起一个影子放到别处」，和安卓那边、以及系统控制中心的拖动不是一回事。
-    private func dragGesture(for info: SourcePrefs.SourceInfo) -> some Gesture {
-        LongPressGesture(minimumDuration: 0.22)
-            .sequenced(before: DragGesture(minimumDistance: 0))
-            .onChanged { value in
-                switch value {
-                case .first(true):
-                    guard draggingID == nil else { return }
-                    draggingID = info.id
-                    dragDelta = 0
-                    lastTranslation = 0
-                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                case .second(true, let drag):
-                    guard draggingID == info.id, let drag = drag else { return }
-                    let delta = drag.translation.height - lastTranslation
-                    lastTranslation = drag.translation.height
-                    dragDelta += delta
-
-                    let rowHeight = max(1, rowHeights[info.id] ?? 58)
-                    let steps = Int(dragDelta / rowHeight)
-                    guard steps != 0 else { return }
-                    let list = prefs.orderedBuiltIn
-                    guard let from = list.firstIndex(where: { $0.id == info.id }) else { return }
-                    let to = min(max(0, from + steps), list.count - 1)
-                    guard to != from else {
-                        // 已经到顶/到底：吃掉这段位移，避免手指回来时突然跳位
-                        dragDelta -= CGFloat(steps) * rowHeight
-                        return
-                    }
-                    withAnimation(.easeInOut(duration: 0.14)) {
-                        prefs.move(from: IndexSet(integer: from), to: to > from ? to + 1 : to)
-                    }
-                    dragDelta -= CGFloat(steps) * rowHeight
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                default:
-                    break
-                }
-            }
-            .onEnded { _ in
-                withAnimation(.easeOut(duration: 0.16)) {
-                    draggingID = nil
-                    dragDelta = 0
-                    lastTranslation = 0
-                }
-            }
     }
 
     private func bindingRow(icon: String, title: String, detail: String, locked: Bool) -> some View {
@@ -344,6 +289,12 @@ struct DataSourceSettingsView: View {
             return signed ? "已验证 · 可取直链" : "未验证 · 可能被拦"
         }
     }
+
+    /// 页面出现时把当前顺序同步到绑定数组
+    private func syncOrderFromPrefs() {
+        let current = prefs.orderedBuiltIn
+        if ordered.map(\.id) != current.map(\.id) { ordered = current }
+    }
 }
 
 /// 艺人绑定编辑：增删「某艺人 → 唯一源」规则。源目前固定歌曲宝（用户的主要场景），
@@ -388,13 +339,5 @@ struct ArtistBindingEditView: View {
         .listStyle(InsetGroupedListStyle())
         .navigationTitle("艺人绑定")
         .navigationBarTitleDisplayMode(.inline)
-    }
-}
-
-/// 行高收集：拖动排序时用来算跨过了几行
-private struct SourceRowHeightKey: PreferenceKey {
-    static var defaultValue: [String: CGFloat] = [:]
-    static func reduce(value: inout [String: CGFloat], nextValue: () -> [String: CGFloat]) {
-        value.merge(nextValue(), uniquingKeysWith: { $1 })
     }
 }

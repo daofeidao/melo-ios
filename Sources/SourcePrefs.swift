@@ -213,6 +213,10 @@ final class SourcePrefs: ObservableObject {
     func setEnabled(_ id: String, _ value: Bool) {
         enabled[id] = value
         UserDefaults.standard.set(value, forKey: enabledPrefix + id)
+        // 关掉 YouTube：正在播的 YouTube 视频/曲目立刻停下，队列里的也清掉（仅 YouTube 生效）
+        if id == "youtube", !value {
+            PlayerEngine.shared.dropYouTube()
+        }
     }
 
     func cookie(_ id: String) -> String? {

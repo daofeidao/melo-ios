@@ -32,11 +32,19 @@ final class PlayerEngine: ObservableObject {
     @Published private(set) var index: Int = 0
     @Published private(set) var isPlaying = false
     @Published private(set) var isLoading = false
-    @Published private(set) var elapsed: Double = 0
     @Published private(set) var duration: Double = 0
-    /// 已缓冲到整首的百分比（0…1），进度条上用浅色垫在已播部分后面。
-    /// 音乐播放器的常规做法：用户能看出「还在缓冲」还是「网络真的断了」。
-    @Published private(set) var bufferedRatio: Double = 0
+    /// 进度单独发通知：0.5 秒一次的 elapsed 更新不该让整张列表跟着重算。
+    /// 只有播放页观察这个对象，列表行只关心 currentTrack / isPlaying。
+    final class PlaybackProgress: ObservableObject {
+        @Published fileprivate(set) var elapsed: Double = 0
+        @Published fileprivate(set) var buffered: Double = 0
+    }
+    let progressClock = PlaybackProgress()
+
+    /// 已播秒数（兼容旧的读法）
+    var elapsed: Double { progressClock.elapsed }
+    /// 已缓冲比例（0…1，进度条上垫在已播部分后面；只增不减）
+    var bufferedRatio: Double { progressClock.buffered }
     @Published private(set) var errorText: String?
     /// 严格模式下被拒的同名版本，播放页用「切换音源」列出来
     @Published private(set) var alternatives: [Track] = []
@@ -159,10 +167,10 @@ final class PlayerEngine: ObservableObject {
                 // seek 就位前 AVPlayer 还会报旧时间：照原样写回去就是进度条闪回
                 if seconds >= pending - 0.4 {
                     self.pendingSeekSeconds = nil
-                    self.elapsed = max(0, seconds)
+                    self.progressClock.elapsed = max(0, seconds)
                 }
             } else if seconds.isFinite {
-                self.elapsed = max(0, seconds)
+                self.progressClock.elapsed = max(0, seconds)
             }
             // 缓冲比例：变化超过 0.5% 才写 @Published，避免每 0.5 秒刷一次视图
             let bufferedSeconds = self.player.currentItem?.loadedTimeRanges.first?
@@ -172,8 +180,8 @@ final class PlayerEngine: ObservableObject {
                 let ratio = min(1, max(0, bufferedSeconds / total))
                 // 只增不减：seek 后 AVPlayer 的 loadedTimeRanges 会重置成一小段，
                 // 原样画出来就是「缓冲倒退、重新缓冲」。换歌时在 loadCurrent 里清零。
-                if ratio > self.bufferedRatio + 0.005 {
-                    self.bufferedRatio = ratio
+                if ratio > self.progressClock.buffered + 0.005 {
+                    self.progressClock.buffered = ratio
                 }
             }
             if let itemDuration = self.player.currentItem?.duration, itemDuration.isNumeric {
@@ -318,25 +326,59 @@ final class PlayerEngine: ObservableObject {
 
     func play(tracks: [Track], startAt startIndex: Int) {
         guard !tracks.isEmpty else { return }
-        let bounded = min(max(0, startIndex), tracks.count - 1)
+        var list = tracks
+        var start = min(max(0, startIndex), tracks.count - 1)
+        // 音乐源里关掉 YouTube 之后，任何入口都不再播 YouTube 的曲目（只对 YouTube 生效）。
+        // 点的正好是 YouTube 那一首就直接不播，其余情况把它从队列里剔掉再算起始位置。
+        if !SourcePrefs.shared.isEnabled("youtube"), tracks.contains(where: { $0.source == "youtube" }) {
+            let targetID = tracks[start].id
+            list = tracks.filter { $0.source != "youtube" }
+            guard !list.isEmpty, let newStart = list.firstIndex(where: { $0.id == targetID }) else { return }
+            start = newStart
+            Diagnostics.mark("youtube disabled → dropped \(tracks.count - list.count) item(s) from queue")
+        }
         // 列表里点「当前正在播放/暂停的这一首」：只回到播放页，不要重新解析、从头播。
         // 以前无条件 loadCurrent，用户以为只是打开播放页，结果歌被重启了（三端同样的 bug）。
-        if let now = currentTrack, now.id == tracks[bounded].id, player.currentItem != nil {
+        if let now = currentTrack, now.id == list[start].id, player.currentItem != nil {
             if !isPlaying { resume() }
             if !SmokeTest.suppressesAutoPlayer { opensFullPlayer = true }
             return
         }
         // 从列表主动点播：回到自动选源，不沿用上一首的手动锁定
         preferredSource = nil
-        queue = tracks
-        index = min(max(0, startIndex), tracks.count - 1)
+        queue = list
+        index = start
         loadCurrent(autoPlay: true)
         // 用户点了歌就直接给播放页，不要让他再点一次迷你播放器
         // 用户主动点歌是显式操作，总是弹播放页（SafeMode 只降级自动行为）
         if !SmokeTest.suppressesAutoPlayer { opensFullPlayer = true }
     }
 
+    /// 音乐源里关掉 YouTube 时调用：正在播的 YouTube 曲目立刻停下，队列里的也一并剔除。
+    func dropYouTube() {
+        guard !SourcePrefs.shared.isEnabled("youtube") else { return }
+        let wasYouTube = currentTrack?.source == "youtube"
+        if wasYouTube {
+            pause()
+            player.replaceCurrentItem(with: nil)
+            isLoading = false
+            errorText = nil
+        }
+        let playingID = currentTrack?.id
+        let kept = queue.filter { $0.source != "youtube" }
+        if kept.count != queue.count {
+            queue = kept
+            index = max(0, kept.firstIndex(where: { $0.id == playingID }) ?? 0)
+        }
+        Diagnostics.mark("youtube disabled → wasYouTube=\(wasYouTube) kept=\(queue.count)")
+    }
+
     func playSingle(_ track: Track) {
+        // 关闭 YouTube 后，任何入口都不再播 YouTube 曲目
+        if track.source == "youtube", !SourcePrefs.shared.isEnabled("youtube") {
+            Diagnostics.mark("youtube disabled → playSingle blocked")
+            return
+        }
         if let existing = queue.firstIndex(of: track) {
             index = existing
             loadCurrent(autoPlay: true)
@@ -435,16 +477,16 @@ final class PlayerEngine: ObservableObject {
         let value = max(0, seconds)
         // 乐观更新：界面先走到目标位置，不等 seek 完成回调
         pendingSeekSeconds = value
-        elapsed = value
+        progressClock.elapsed = value
         // 缓冲条也不许因为 seek 后的 loadedTimeRanges 重置而倒退
         if duration > 0 {
-            bufferedRatio = max(bufferedRatio, min(1, value / duration))
+            progressClock.buffered = max(progressClock.buffered, min(1, value / duration))
         }
         let target = CMTime(seconds: value, preferredTimescale: 600)
         player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
             guard let self = self else { return }
             if finished { self.pendingSeekSeconds = nil }
-            self.elapsed = max(0, seconds)
+            self.progressClock.elapsed = max(0, seconds)
             self.updateNowPlaying()
         }
     }
@@ -686,8 +728,8 @@ final class PlayerEngine: ObservableObject {
         isLoading = true
         if !keepError { errorText = nil }
         alternatives = []
-        elapsed = 0
-        bufferedRatio = 0
+        progressClock.elapsed = 0
+        progressClock.buffered = 0
         pendingSeekSeconds = nil
         duration = Double(track.duration)
         updateNowPlaying()

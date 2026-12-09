@@ -3,6 +3,8 @@ import UIKit
 
 struct PlayerView: View {
     @EnvironmentObject private var player: PlayerEngine
+    /// 进度（elapsed / buffered）单独观察：列表和播放器分开，避免每 0.5 秒整页重算
+    @ObservedObject private var clockModel = PlayerEngine.shared.progressClock
     @EnvironmentObject private var library: Library
     /// 收起播放页。两种宿主（fullScreenCover / Mac 的 overlay）都用同一个绑定，
     /// 所以不要用 @Environment(\.dismiss) —— overlay 模式下它什么都不会做。
@@ -313,7 +315,7 @@ struct PlayerView: View {
 
     private var currentLine: Int {
         guard !lyrics.isEmpty else { return 0 }
-        let time = player.elapsed + 0.2
+        let time = clockModel.elapsed + 0.2
         var result = 0
         for (index, line) in lyrics.enumerated() where line.time <= time {
             result = index
@@ -491,13 +493,13 @@ struct PlayerView: View {
 
     private var progressBlock: some View {
         VStack(spacing: 2) {
-            Scrubber(progress: player.progress, buffered: player.bufferedRatio) { value in
+            Scrubber(progress: player.progress, buffered: clockModel.buffered) { value in
                 player.seek(to: value * max(player.duration, 1))
             }
             HStack {
-                Text(Self.clock(player.elapsed))
+                Text(Self.clock(clockModel.elapsed))
                 Spacer()
-                Text("-" + Self.clock(max(0, player.duration - player.elapsed)))
+                Text("-" + Self.clock(max(0, player.duration - clockModel.elapsed)))
             }
             .font(.system(size: 11, weight: .medium))
             .foregroundColor(.white.opacity(0.55))
