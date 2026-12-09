@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// 音源设置页（合并版）。
 ///
@@ -30,66 +31,30 @@ struct DataSourceSettingsView: View {
     @State private var activeSheet: ActiveSheet?
     @State private var customName = ""
     @State private var customTemplate = ""
+    /// 正在被拖动的音源 id（长按拖起后用于换位判定）
+    @State private var draggingID: String?
 
     var body: some View {
         List {
-            // MARK: 1 音乐源（开关 + 拖动排序）
+            // MARK: 1 音乐源（开关 + 登录 / 验证 + 长按拖动排序）
             Section {
                 ForEach(prefs.orderedBuiltIn) { info in
-                    HStack(spacing: 12) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(info.name)
-                                .font(.system(size: 16))
-                            Text(caption(info))
-                                .font(.system(size: 12))
-                                .foregroundColor(Theme.secondaryLabel)
+                    sourceRow(info)
+                        .contentShape(Rectangle())
+                        .onDrag {
+                            draggingID = info.id
+                            return NSItemProvider(object: info.id as NSString)
                         }
-                        Spacer(minLength: 8)
-                        Toggle("", isOn: Binding(
-                            get: { prefs.isEnabled(info.id) },
-                            set: { prefs.setEnabled(info.id, $0) }
+                        .onDrop(of: [UTType.text], delegate: SourceDropDelegate(
+                            targetID: info.id,
+                            draggingID: $draggingID,
+                            onSwap: { from, to in swapOrder(from: from, to: to) }
                         ))
-                        .labelsHidden()
-                    }
-                    .padding(.vertical, 2)
-                }
-                .onMove { prefs.move(from: $0, to: $1) }
-            } header: {
-                HStack {
-                    Text("音乐源")
-                    Spacer()
-                    EditButton()
-                        .font(.system(size: 13))
-                }
-            } footer: {
-                Text("点右上角「编辑」后可以拖动调整顺序。同一首歌有多个音源都能播时，排在前的先用；关掉的音源完全不参与解析。")
-            }
-
-            // MARK: 2 登录与验证
-            Section {
-                ForEach(credentialSources) { info in
-                    HStack(spacing: 12) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(info.name)
-                                .font(.system(size: 16))
-                            Text(statusText(info))
-                                .font(.system(size: 12))
-                                .foregroundColor(Theme.secondaryLabel)
-                        }
-                        Spacer(minLength: 8)
-                        if info.login != .none {
-                            Button(actionText(info)) {
-                                activeSheet = .webLogin(info)
-                            }
-                            .font(.system(size: 14))
-                            .buttonStyle(PlainButtonStyle())
-                        }
-                    }
                 }
             } header: {
-                Text("登录与验证")
+                Text("音乐源")
             } footer: {
-                Text("在应用内打开平台自己的页面登录，Cookie 自动保存，Melo 不接触你的密码。登录只提升音质、解锁 VIP 曲目，不改变上面的音源顺序。")
+                Text("长按任意一行可以直接上下拖动调整顺序，不用先点「编辑」。同一首歌有多个音源都能播时，排在前的先用；关掉的音源完全不参与解析。右侧按钮是各平台的登录 / 验证，只影响音质与 VIP 曲目，不改变这里的顺序。")
             }
 
             // MARK: 3 YouTube 播放方式
@@ -215,22 +180,41 @@ struct DataSourceSettingsView: View {
         }
     }
 
-    /// 需要凭据的源（YouTube / 国内平台 / 歌曲宝）。flachi 用自带凭据，不在这里显示。
-    private var credentialSources: [SourcePrefs.SourceInfo] {
-        prefs.builtIn.filter { $0.id == "youtube" || $0.id == "gequbao" || $0.login != .none }
+    /// 一行音源：名称 + 状态、登录按钮、启用开关。三件事合在一行，不再拆成两块。
+    private func sourceRow(_ info: SourcePrefs.SourceInfo) -> some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(info.name)
+                    .font(.system(size: 16))
+                Text(statusText(info))
+                    .font(.system(size: 12))
+                    .foregroundColor(Theme.secondaryLabel)
+            }
+            Spacer(minLength: 6)
+            if info.login != .none {
+                Button(actionText(info)) {
+                    activeSheet = .webLogin(info)
+                }
+                .font(.system(size: 14))
+                .buttonStyle(PlainButtonStyle())
+                .foregroundColor(prefs.cookie(info.id) != nil ? Theme.secondaryLabel : Theme.accent)
+            }
+            Toggle("", isOn: Binding(
+                get: { prefs.isEnabled(info.id) },
+                set: { prefs.setEnabled(info.id, $0) }
+            ))
+            .labelsHidden()
+        }
+        .padding(.vertical, 2)
     }
 
-    /// 每个源底下的一行中文说明：告诉用户不登录能听到什么、登录后多什么
-    private func caption(_ info: SourcePrefs.SourceInfo) -> String {
-        switch info.id {
-        case "kugou": return "未登录 320k，登录后可用无损"
-        case "kuwo": return "未登录 320k，登录后可用无损"
-        case "flachi": return "无损 / 320k，用自带凭据"
-        case "netease": return "未登录 128k"
-        case "qq": return "未登录 128k，会员可用无损"
-        case "youtube": return "只播视频曲目，不做替代"
-        case "gequbao": return "最后的兜底，网页播放 128k"
-        default: return info.name
+    /// 长按拖拽换位：把 from 移到 to 当时的位置，并立刻写回顺序。
+    private func swapOrder(from: String, to: String) {
+        var ids = prefs.orderedBuiltIn.map(\.id)
+        guard let f = ids.firstIndex(of: from), let t = ids.firstIndex(of: to), f != t else { return }
+        withAnimation(.easeInOut(duration: 0.18)) {
+            ids.move(fromOffsets: IndexSet(integer: f), toOffset: t > f ? t + 1 : t)
+            prefs.setOrder(ids)
         }
     }
 
@@ -355,5 +339,27 @@ struct ArtistBindingEditView: View {
         .listStyle(InsetGroupedListStyle())
         .navigationTitle("艺人绑定")
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// 长按拖拽换位：拖到某一行上就与它换位，松手结束。
+/// 不用 EditMode，也不需要右上角「编辑」按钮——和系统里直接拖动排序的手感一致。
+private struct SourceDropDelegate: DropDelegate {
+    let targetID: String
+    @Binding var draggingID: String?
+    let onSwap: (String, String) -> Void
+
+    func dropEntered(info: DropInfo) {
+        guard let from = draggingID, from != targetID else { return }
+        onSwap(from, targetID)
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        DropProposal(operation: .move)
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        draggingID = nil
+        return true
     }
 }

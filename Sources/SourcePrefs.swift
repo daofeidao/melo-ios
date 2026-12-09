@@ -166,6 +166,15 @@ final class SourcePrefs: ObservableObject {
         UserDefaults.standard.set(ids, forKey: orderKey)
     }
 
+    /// 长按拖拽（不走 IndexSet）时直接写入新的顺序。同样只保留内置源 id。
+    func setOrder(_ ids: [String]) {
+        let known = Set(builtIn.map(\.id))
+        let filtered = ids.filter { known.contains($0) }
+        guard !filtered.isEmpty else { return }
+        order = filtered
+        UserDefaults.standard.set(filtered, forKey: orderKey)
+    }
+
     /// 排序在「多源兜底」里的权重：越靠前越优先。
     /// 原来把「酷狗 > 酷我 > 网易云」写死在评分里，现在交给用户顺序。
     func priorityBonus(_ id: String) -> Int {

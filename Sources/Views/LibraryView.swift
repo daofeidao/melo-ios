@@ -167,25 +167,6 @@ struct SettingsView: View {
 
     var body: some View {
         List {
-            // 快速返回资料库：设置页可能从任何 tab 打开（下拉手势 / 齿轮），
-            // 关掉后统一回到资料库。dismiss 后发通知切 tab。
-            Section {
-                Button {
-                    dismiss()
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
-                        NotificationCenter.default.post(
-                            name: .meloSwitchTab, object: nil, userInfo: ["index": 2]
-                        )
-                    }
-                } label: {
-                    HStack(spacing: 12) {
-                        Image(systemName: "folder.fill").foregroundColor(Theme.accent)
-                        Text(L("Back to Library")).foregroundColor(Theme.accent)
-                        Spacer()
-                    }
-                }
-            }
-
             // 音乐源：从彩蛋页提到设置首页。排序 + 开关是日常会用到的，
             // 不该藏在连点七次版本号后面；登录/验证这类低频操作留在子页面里。
             Section {
