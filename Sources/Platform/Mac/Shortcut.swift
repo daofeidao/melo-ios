@@ -15,8 +15,9 @@ struct Shortcut: Codable, Equatable {
     var modifierRaw: Int
 
     static let defaultPlayPause  = Shortcut(keyEquivalent: " ", modifierRaw: 0)
-    static let defaultNext       = Shortcut(keyEquivalent: UIKeyCommand.inputRightArrow, modifierRaw: 1 << 20)
-    static let defaultPrevious   = Shortcut(keyEquivalent: UIKeyCommand.inputLeftArrow, modifierRaw: 1 << 20)
+    /// 4.0.0 起改成裸方向键：Mac 上直接按 ← / → 切上下一曲，不用按 ⌘
+    static let defaultNext       = Shortcut(keyEquivalent: UIKeyCommand.inputRightArrow, modifierRaw: 0)
+    static let defaultPrevious   = Shortcut(keyEquivalent: UIKeyCommand.inputLeftArrow, modifierRaw: 0)
     static let defaultVolumeUp   = Shortcut(keyEquivalent: UIKeyCommand.inputUpArrow, modifierRaw: 1 << 20)
     static let defaultVolumeDown = Shortcut(keyEquivalent: UIKeyCommand.inputDownArrow, modifierRaw: 1 << 20)
     static let defaultClose      = Shortcut(keyEquivalent: UIKeyCommand.inputEscape, modifierRaw: 0)
@@ -105,10 +106,33 @@ enum ShortcutStore {
     private static func key(_ a: Action) -> String { "melo.mac.shortcut.\(a.rawValue)" }
 
     static func load(_ a: Action) -> Shortcut {
+        migrateDefaultsIfNeeded()
         guard let d = UserDefaults.standard.data(forKey: key(a)),
               let s = try? JSONDecoder().decode(Shortcut.self, from: d)
         else { return a.defaultShortcut }
         return s
+    }
+
+    /// 4.0.0：默认从 ⌘← / ⌘→ 改成裸 ← / →。
+    ///
+    /// 老版本在第一次打开快捷键设置时会把默认值写进 UserDefaults，直接改默认不会生效。
+    /// 这里只在存档「恰好等于旧默认」时清掉它——用户自己改成别的组合键则原样保留。
+    private static let migrationFlag = "melo.mac.shortcut.v4.arrow"
+
+    static func migrateDefaultsIfNeeded() {
+        let d = UserDefaults.standard
+        guard !d.bool(forKey: migrationFlag) else { return }
+        let oldPrev = Shortcut(keyEquivalent: UIKeyCommand.inputLeftArrow, modifierRaw: 1 << 20)
+        let oldNext = Shortcut(keyEquivalent: UIKeyCommand.inputRightArrow, modifierRaw: 1 << 20)
+        for (action, old) in [(Action.previous, oldPrev), (Action.next, oldNext)] {
+            if let data = d.data(forKey: key(action)),
+               let saved = try? JSONDecoder().decode(Shortcut.self, from: data),
+               saved == old {
+                d.removeObject(forKey: key(action))
+            }
+        }
+        d.set(true, forKey: migrationFlag)
+        NotificationCenter.default.post(name: .meloRefreshKeyCommands, object: nil)
     }
 
     static func save(_ s: Shortcut, for a: Action) {

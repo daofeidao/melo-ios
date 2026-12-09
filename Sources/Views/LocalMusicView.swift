@@ -49,6 +49,9 @@ struct LocalMusicView: View {
         .listStyle(PlainListStyle())
         .navigationTitle(L("Local Music"))
         .navigationBarTitleDisplayMode(.inline)
+        #if targetEnvironment(macCatalyst)
+        .macBackScope()
+        #endif
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
                 Button {

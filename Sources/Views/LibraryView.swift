@@ -377,6 +377,10 @@ struct SettingsView: View {
         .onReceive(NotificationCenter.default.publisher(for: .meloDismissSettings)) { _ in
             dismiss()
         }
+        #if targetEnvironment(macCatalyst)
+        // Mac：双指右滑退出设置（登记到手势层的返回栈）
+        .macBackScope()
+        #endif
         .onDisappear { GestureContext.sheetOpen = false }
         .onAppear {
             // 让全局手势层知道「卡片在最上层」：两指手势必须收手，

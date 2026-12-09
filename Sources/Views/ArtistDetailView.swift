@@ -59,6 +59,9 @@ struct ArtistDetailView: View {
         }
         .navigationTitle(name)
         .navigationBarTitleDisplayMode(.inline)
+        #if targetEnvironment(macCatalyst)
+        .macBackScope()
+        #endif
         // 快速下滑退出：在艺人页里快速向下甩（flick down）就返回上一页。
         // 用 simultaneousGesture 和 ScrollView 滚动并存，只认「向下的快速甩动」，
         // 普通慢速滚动不受影响。

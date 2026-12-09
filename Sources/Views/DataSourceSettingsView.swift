@@ -178,6 +178,10 @@ struct DataSourceSettingsView: View {
                     .navigationViewStyle(StackNavigationViewStyle())
             }
         }
+        #if targetEnvironment(macCatalyst)
+        // Mac：双指右滑退回设置页（登记到手势层的返回栈）
+        .macBackScope()
+        #endif
     }
 
     /// 一行音源：名称 + 状态、登录按钮、启用开关。三件事合在一行，不再拆成两块。

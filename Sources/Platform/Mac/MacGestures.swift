@@ -181,6 +181,12 @@ final class MacGestures: NSObject, UIGestureRecognizerDelegate {
                 Diagnostics.mark("gesture 2f: \(goForward ? "left→next" : "right→prev")")
                 if goForward { PlayerEngine.shared.next() } else { PlayerEngine.shared.previous() }
             } else {
+                // 右滑先当「返回」：关掉卡片（设置等）、退回上一个页面。
+                // 只有在四个主栏目（没有可返回的页面）才轮到切栏目。
+                if !goForward, navigateBackIfPossible() { return }
+                // 左滑在二级页面里不切栏目——把手势让给页面自己的横向交互
+                if goForward, canNavigateBack() { return }
+
                 let mode = MacGestureSettings.str(MacGestureSettings.tabSwipeMode, "two-bg")
                 guard mode != "off", MacGestureSettings.on(MacGestureSettings.horizontalTabs) else { return }
                 // 用户要求：不再判断滑动快慢（快慢阈值经常导致「没反应」）。
@@ -252,6 +258,68 @@ final class MacGestures: NSObject, UIGestureRecognizerDelegate {
     /// 鼠标落在「可滚动的列表」上时，滑动只滚列表、不切栏目。
     /// 用户要求：歌曲列表 / 排行榜歌单列表都属于这种，滑动不切栏；
     /// 落在空白处才切栏。
+    // MARK: 页面层级（决定两指左右滑是「切栏目」还是「返回」）
+
+    /// 最上层的 presented 控制器（设置卡片、全屏页）。没有则 nil。
+    private static func topPresented(from root: UIViewController) -> UIViewController? {
+        var vc = root
+        while let presented = vc.presentedViewController { vc = presented }
+        return vc === root ? nil : vc
+    }
+
+    /// 窗口上真正可见的那条导航栈。
+    /// SwiftUI 的 NavigationView 在 Catalyst 上可能是 nav / split / tab 几种层叠，逐个兼容；
+    /// 只认已经挂在窗口上的子控制器，避免拿到别的栏目的栈。
+    private static func activeNavigation(from vc: UIViewController?) -> UINavigationController? {
+        guard let vc = vc else { return nil }
+        if let nav = vc as? UINavigationController { return nav }
+        if let tab = vc as? UITabBarController, let selected = tab.selectedViewController {
+            return activeNavigation(from: selected)
+        }
+        if let split = vc as? UISplitViewController, let detail = split.viewControllers.last {
+            return activeNavigation(from: detail)
+        }
+        for child in vc.children.reversed() where child.isViewLoaded && child.view.window != nil {
+            if let found = activeNavigation(from: child) { return found }
+        }
+        return nil
+    }
+
+    /// 是否停在二级页面（有卡片盖着，或导航栈里不止一页）。
+    /// 只有返回 false 时——也就是四个主栏目本身——左右滑才允许切栏目。
+    private func canNavigateBack() -> Bool {
+        if !MacBackCenter.shared.isEmpty { return true }
+        guard let root = Self.keyWindow()?.rootViewController else { return false }
+        if Self.topPresented(from: root) != nil { return true }
+        if let nav = Self.activeNavigation(from: root), nav.viewControllers.count > 1 { return true }
+        return false
+    }
+
+    /// 尝试返回上一级，返回 true 表示这次手势已被「返回」消费。
+    ///
+    /// 优先让页面自己 dismiss（SwiftUI 的状态机才不会错乱）；
+    /// 页面没登记时再兜底去动 UIKit 的导航栈。
+    @discardableResult
+    private func navigateBackIfPossible() -> Bool {
+        if MacBackCenter.shared.goBack() {
+            Diagnostics.mark("gesture 2f: back → page dismiss")
+            return true
+        }
+        guard let root = Self.keyWindow()?.rootViewController else { return false }
+        if let presented = Self.topPresented(from: root) {
+            presented.dismiss(animated: true)
+            Diagnostics.mark("gesture 2f: back → dismiss presented")
+            return true
+        }
+        if let nav = Self.activeNavigation(from: root), nav.viewControllers.count > 1 {
+            let depth = nav.viewControllers.count - 1
+            nav.popViewController(animated: true)
+            Diagnostics.mark("gesture 2f: back → pop (depth \(depth))")
+            return true
+        }
+        return false
+    }
+
     private func isOnScrollView(at point: CGPoint, in view: UIView) -> Bool {
         guard let hit = view.hitTest(point, with: nil) else { return false }
         var current: UIView? = hit
@@ -311,4 +379,51 @@ extension MacGestures {
     }
 }
 
+// MARK: - 「右滑返回」的页面登记表
+
+/// 让二级页面自己登记一个 dismiss 动作。
+///
+/// 直接对 SwiftUI 的导航栈调 `popViewController` 有风险：UIKit 退了一页，
+/// SwiftUI 自己的状态还以为在栈里，之后同样的 NavigationLink 可能点不动。
+/// 所以由页面自己 `@Environment(\.dismiss)` 收尾，手势只负责叫「栈顶那一页」。
+final class MacBackCenter {
+    static let shared = MacBackCenter()
+    private var handlers: [(id: UUID, action: () -> Void)] = []
+
+    var isEmpty: Bool { handlers.isEmpty }
+
+    func register(_ id: UUID, action: @escaping () -> Void) {
+        handlers.removeAll { $0.id == id }
+        handlers.append((id, action))
+    }
+
+    func unregister(_ id: UUID) {
+        handlers.removeAll { $0.id == id }
+    }
+
+    /// 返回栈顶那一页；没有登记则返回 false，交给调用方兜底
+    @discardableResult
+    func goBack() -> Bool {
+        guard let last = handlers.last else { return false }
+        last.action()
+        return true
+    }
+}
+
+/// 挂在二级页面的根视图上：出现时登记、消失时撤销。
+struct MacBackScope: ViewModifier {
+    @Environment(\.dismiss) private var dismiss
+    @State private var id = UUID()
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear { MacBackCenter.shared.register(id) { dismiss() } }
+            .onDisappear { MacBackCenter.shared.unregister(id) }
+    }
+}
+
+extension View {
+    /// Mac：把这一页登记为「右滑可返回」。iOS 上不存在这个修饰器。
+    func macBackScope() -> some View { modifier(MacBackScope()) }
+}
 #endif
