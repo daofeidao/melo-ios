@@ -67,9 +67,6 @@ struct PlaylistDetailView: View {
         }
         .navigationTitle(item.name)
         .navigationBarTitleDisplayMode(.inline)
-        #if targetEnvironment(macCatalyst)
-        .macBackScope()
-        #endif
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
                 Button {

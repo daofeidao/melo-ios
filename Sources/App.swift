@@ -70,6 +70,16 @@ final class MeloAppDelegate: UIResponder, UIApplicationDelegate {
         #endif
     }
 
+    /// 启动时先把「旧默认快捷键」迁移掉。
+    /// keyCommands 是计算属性，但 UIKit 会缓存注册结果，晚迁移等于这次会话白改。
+    func application(_ application: UIApplication,
+                     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        #if targetEnvironment(macCatalyst)
+        ShortcutStore.migrateDefaultsIfNeeded()
+        #endif
+        return true
+    }
+
     func applicationWillTerminate(_ application: UIApplication) {
         Diagnostics.mark("── 正常退出")
         SafeMode.endSession()

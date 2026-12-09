@@ -164,7 +164,7 @@ enum ShortcutStore {
     static func makeKeyCommands(target: AnyObject) -> [UIKeyCommand] {
         Action.allCases.map { action in
             let s = load(action)
-            return UIKeyCommand(
+            let command = UIKeyCommand(
                 title: action.label,
                 image: nil,
                 action: NSSelectorFromString("handleShortcutAction:"),
@@ -172,6 +172,12 @@ enum ShortcutStore {
                 modifierFlags: UIKeyModifierFlags(rawValue: s.modifierRaw),
                 propertyList: action.rawValue
             )
+            // 裸方向键默认会被系统的焦点移动 / 文本导航先吃掉，
+            // 声明优先级之后按键才会先落到我们这里（← → 直接切歌的关键）。
+            if #available(iOS 15.0, *) {
+                command.wantsPriorityOverSystemBehavior = true
+            }
+            return command
         }
     }
 }

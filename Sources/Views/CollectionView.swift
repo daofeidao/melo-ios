@@ -56,10 +56,6 @@ struct CollectionView: View {
         }
         .navigationTitle(fallbackTitle)
         .navigationBarTitleDisplayMode(.inline)
-        #if targetEnvironment(macCatalyst)
-        // Mac：双指右滑退回上一个页面（排行榜 / 艺人页 / 搜索）
-        .macBackScope()
-        #endif
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
                 CollectionSaveButton(collection: currentCollection, showsLabel: false)
