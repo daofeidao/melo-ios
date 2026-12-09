@@ -148,14 +148,31 @@ struct RemotePlaylistView: View {
         }
     }
 
+    private var cacheKey: String { "pl://(platform.rawValue)://(playlistID)" }
+
     private func load() async {
+        // 先上缓存：退出再进不再白屏转圈
+        if tracks.isEmpty, let cached = ListCache.shared.load([Track].self, key: cacheKey), !cached.isEmpty {
+            await MainActor.run {
+                tracks = cached
+                loading = false
+            }
+            // 还在保鲜期内就直接用，不重复打接口、不费流量
+            if ListCache.shared.isFresh(cacheKey) {
+                await MainActor.run { player.prewarm(tracks: cached) }
+                return
+            }
+        }
         await MainActor.run {
             loading = true
-            error = nil
+            if tracks.isEmpty { error = nil }
         }
         do {
             let remote = try await PlaylistFetcher.fetch(platform: platform, id: playlistID)
             let converted = PlaylistMatcher.direct(songs: remote.songs)
+            if !converted.isEmpty {
+                ListCache.shared.save(converted, key: cacheKey)
+            }
             await MainActor.run {
                 tracks = converted
                 failedCount = remote.failedCount

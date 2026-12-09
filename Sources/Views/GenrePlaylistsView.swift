@@ -66,15 +66,22 @@ struct GenrePlaylistsView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    private var cacheKey: String { "genre://(genre.cat)" }
+
     private func load() async {
+        if items.isEmpty, let cached = ListCache.shared.load([ExternalPlaylist].self, key: cacheKey), !cached.isEmpty {
+            await MainActor.run { items = cached; loading = false }
+            if ListCache.shared.isFresh(cacheKey) { return }
+        }
         await MainActor.run {
             loading = true
-            error = nil
+            if items.isEmpty { error = nil }
         }
         do {
             let list = try await (genre.keyword
                 ? HotPlaylists.searchPlaylists(query: genre.cat)
                 : HotPlaylists.fetch(.netease, cat: genre.cat))
+            if !list.isEmpty { ListCache.shared.save(list, key: cacheKey) }
             await MainActor.run {
                 items = list
                 loading = false

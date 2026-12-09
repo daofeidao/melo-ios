@@ -291,3 +291,59 @@ enum HotPlaylists {
         return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
     }
 }
+
+// MARK: - 列表缓存（分类 / 歌单）
+
+/// 带 TTL 的列表缓存：内存 + 磁盘。
+///
+/// 分类页与歌单页以前每次出现都重新打接口（`.task` 会在返回时再执行一次），
+/// 表现就是「打开很慢、退出再进又转圈」。这里把结果落盘，回来时先秒出缓存，
+/// 过期了再在后台静默刷新。
+final class ListCache {
+    static let shared = ListCache()
+
+    /// 30 分钟：歌单内容变化不快，但也不能太久（榜单一天会变好几次）
+    private let ttl: TimeInterval = 30 * 60
+    private var memory: [String: (Date, Data)] = [:]
+    private let dir: URL
+
+    private init() {
+        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        dir = base.appendingPathComponent("MeloListCache", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    }
+
+    private func fileURL(_ key: String) -> URL {
+        let safe = key.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "k"
+        return dir.appendingPathComponent(safe + ".json")
+    }
+
+    func isFresh(_ key: String) -> Bool {
+        if let entry = memory[key] { return Date().timeIntervalSince(entry.0) < ttl }
+        let url = fileURL(key)
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let mod = attrs[.modificationDate] as? Date else { return false }
+        return Date().timeIntervalSince(mod) < ttl
+    }
+
+    func load<T: Decodable>(_ type: T.Type, key: String) -> T? {
+        if let entry = memory[key] {
+            return try? JSONDecoder().decode(T.self, from: entry.1)
+        }
+        guard let data = try? Data(contentsOf: fileURL(key)) else { return nil }
+        memory[key] = (Date(), data)
+        return try? JSONDecoder().decode(T.self, from: data)
+    }
+
+    func save<T: Encodable>(_ value: T, key: String) {
+        guard let data = try? JSONEncoder().encode(value) else { return }
+        memory[key] = (Date(), data)
+        try? data.write(to: fileURL(key), options: .atomic)
+    }
+
+    func clear() {
+        memory.removeAll()
+        try? FileManager.default.removeItem(at: dir)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    }
+}

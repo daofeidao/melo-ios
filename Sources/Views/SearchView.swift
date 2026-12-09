@@ -22,6 +22,9 @@ struct SearchView: View {
     /// 新建自定义分类
     @State private var showNewGenre = false
     @ObservedObject private var customGenres = CustomGenres.shared
+    @ObservedObject private var genreSettings = GenreSettings.shared
+    /// 正在修改的分类（nil = 关闭）
+    @State private var editingGroup: GenreGroup?
 
     @EnvironmentObject private var player: PlayerEngine
     @EnvironmentObject private var library: Library
@@ -77,6 +80,16 @@ struct SearchView: View {
         .sheet(isPresented: $showNewGenre) {
             NewGenreSheet { title, queries in
                 customGenres.add(title: title, queries: queries)
+            }
+        }
+        .sheet(item: $editingGroup) { group in
+            NewGenreSheet(editingTitle: "修改分类",
+                          initialTitle: group.title,
+                          initialQueries: group.queries) { title, queries in
+                var updated = group
+                updated.title = title
+                updated.queries = queries
+                genreSettings.update(updated)
             }
         }
     }
@@ -365,18 +378,41 @@ struct SearchView: View {
                         columns: [GridItem(.adaptive(minimum: 104), spacing: 10)],
                         spacing: 10
                     ) {
-                        ForEach(Array(HotPlaylists.genres.enumerated()), id: \.element.id) { index, genre in
+                        ForEach(Array(HotPlaylists.genres
+                            .filter { !genreSettings.hiddenBuiltIn.contains($0.cat) }
+                            .enumerated()), id: \.element.id) { index, genre in
                             NavigationLink(destination: GenrePlaylistsView(genre: genre)) {
                                 genreCard(genre, index: index)
                             }
                             .buttonStyle(PlainButtonStyle())
+                            .contextMenu {
+                                // 平台的官方分类改不了名，只给删除
+                                Button(role: .destructive) {
+                                    genreSettings.hideBuiltIn(genre.cat)
+                                } label: {
+                                    Text("删除这个分类")
+                                }
+                            }
                         }
                         // 年代 / 中医：平台没有官方分类，按一组关键词搜歌单
-                        ForEach(Array(GenreGroup.presets.enumerated()), id: \.element.id) { index, group in
+                        ForEach(Array(GenreGroup.presets
+                            .filter { !genreSettings.hiddenBuiltIn.contains($0.id) }
+                            .map { genreSettings.effective($0) }
+                            .enumerated()), id: \.element.id) { index, group in
                             NavigationLink(destination: GenreGroupView(group: group)) {
                                 genreGroupCard(group.title, colorIndex: index + 6)
                             }
                             .buttonStyle(PlainButtonStyle())
+                            .contextMenu {
+                                Button { editingGroup = group } label: {
+                                    Text("修改名称与关键词")
+                                }
+                                Button(role: .destructive) {
+                                    genreSettings.removeGroup(group)
+                                } label: {
+                                    Text("删除这个分类")
+                                }
+                            }
                         }
                         // 用户自建分类
                         ForEach(Array(customGenres.groups.enumerated()), id: \.element.id) { index, group in
@@ -385,8 +421,11 @@ struct SearchView: View {
                             }
                             .buttonStyle(PlainButtonStyle())
                             .contextMenu {
+                                Button { editingGroup = group } label: {
+                                    Text("修改名称与关键词")
+                                }
                                 Button(role: .destructive) {
-                                    customGenres.remove(group)
+                                    genreSettings.removeGroup(group)
                                 } label: {
                                     Text("删除这个分类")
                                 }
@@ -686,6 +725,12 @@ struct SearchView: View {
 /// 与老的 PlaylistGenre 不同，它不是单个网易云分类，而是「一组歌单关键词」：
 /// 点进去会按关键词逐个搜歌单，分节展示，所以能表达「年代」「中医」这种
 /// 平台没有官方分类、但用户明确想要的集合。
+/// 缓存用的可编码分节结构（元组不能直接 Codable）
+struct GenreSectionPayload: Codable {
+    let query: String
+    let lists: [ExternalPlaylist]
+}
+
 struct GenreGroup: Identifiable, Hashable, Codable {
     let id: String
     var title: String
@@ -746,6 +791,13 @@ final class CustomGenres: ObservableObject {
         objectWillChange.send()
     }
 
+    func update(_ group: GenreGroup) {
+        guard let i = groups.firstIndex(where: { $0.id == group.id }) else { return }
+        groups[i] = group
+        persist()
+        objectWillChange.send()
+    }
+
     func remove(_ group: GenreGroup) {
         groups.removeAll { $0.id == group.id }
         persist()
@@ -760,6 +812,7 @@ struct GenreGroupView: View {
     @State private var sections: [(query: String, lists: [ExternalPlaylist])] = []
     @State private var loading = true
     @State private var error: String?
+    @ObservedObject private var genreSettings = GenreSettings.shared
 
     private let columns = [GridItem(.adaptive(minimum: 148), spacing: 14)]
 
@@ -780,7 +833,9 @@ struct GenreGroupView: View {
                             VStack(alignment: .leading, spacing: 10) {
                                 SectionHeader(title: section.query)
                                 LazyVGrid(columns: columns, spacing: 18) {
-                                    ForEach(section.lists) { item in
+                                    ForEach(section.lists.filter {
+                                        !genreSettings.isHidden($0.id, in: group.id)
+                                    }) { item in
                                         NavigationLink(destination: RemotePlaylistView(
                                             platform: item.platform,
                                             playlistID: item.playlistID,
@@ -790,6 +845,14 @@ struct GenreGroupView: View {
                                             card(item)
                                         }
                                         .buttonStyle(PlainButtonStyle())
+                                        .contextMenu {
+                                            // 只是从分类里移掉，歌单本身不动
+                                            Button(role: .destructive) {
+                                                genreSettings.hidePlaylist(item.id, in: group.id)
+                                            } label: {
+                                                Text("从分类里移除")
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -822,8 +885,25 @@ struct GenreGroupView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    private var cacheKey: String {
+        "genreGroup:" + group.id + ":" + group.queries.joined(separator: "|")
+    }
+
     private func load() async {
-        await MainActor.run { loading = true; error = nil }
+        // 先上缓存：返回分类时立刻有内容
+        if sections.isEmpty,
+           let cached = ListCache.shared.load([GenreSectionPayload].self, key: cacheKey),
+           !cached.isEmpty {
+            await MainActor.run {
+                sections = cached.map { (query: $0.query, lists: $0.lists) }
+                loading = false
+            }
+            if ListCache.shared.isFresh(cacheKey) { return }
+        }
+        await MainActor.run {
+            loading = sections.isEmpty
+            error = nil
+        }
         var result: [(String, [ExternalPlaylist])] = []
         var firstError: String?
         // 逐个搜：并发 6 个请求容易被网易云限流（-462），串行也就几秒
@@ -839,6 +919,10 @@ struct GenreGroupView: View {
         // 先落成不可变副本，再交给主线程：直接捕获 var 会触发并发检查
         let finalSections = result.map { (query: $0.0, lists: $0.1) }
         let finalError = firstError
+        if !finalSections.isEmpty {
+            ListCache.shared.save(finalSections.map { GenreSectionPayload(query: $0.query, lists: $0.lists) },
+                                  key: cacheKey)
+        }
         await MainActor.run {
             sections = finalSections
             error = finalError
@@ -851,9 +935,21 @@ struct GenreGroupView: View {
 struct NewGenreSheet: View {
     @Environment(\.presentationMode) private var presentationMode
     let onSave: (String, [String]) -> Void
+    /// 标题（新建 / 修改）
+    var editingTitle: String = "新建分类"
 
-    @State private var title = ""
-    @State private var keywords = ""
+    @State private var title: String
+    @State private var keywords: String
+
+    init(editingTitle: String = "新建分类",
+         initialTitle: String = "",
+         initialQueries: [String] = [],
+         onSave: @escaping (String, [String]) -> Void) {
+        self.editingTitle = editingTitle
+        self.onSave = onSave
+        _title = State(initialValue: initialTitle)
+        _keywords = State(initialValue: initialQueries.joined(separator: "\n"))
+    }
 
     var body: some View {
         NavigationView {
@@ -870,7 +966,7 @@ struct NewGenreSheet: View {
                     Text("分类里显示的是按这些关键词搜到的歌单，每行一组。例：中医养生音乐、五音疗法。")
                 }
             }
-            .navigationTitle("新建分类")
+            .navigationTitle(editingTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -889,5 +985,94 @@ struct NewGenreSheet: View {
             }
         }
         .navigationViewStyle(StackNavigationViewStyle())
+    }
+}
+
+// MARK: - 分类的本地调整（隐藏 / 改名改词 / 移除某个歌单）
+
+/// 记录用户对分类做的本地调整。
+/// 官方分类只能隐藏（平台的分类名改不了），预置分类可以改名改词，自定义分类可增删。
+final class GenreSettings: ObservableObject {
+    static let shared = GenreSettings()
+
+    /// 被隐藏的网易云官方分类（cat）
+    @Published private(set) var hiddenBuiltIn: Set<String> = []
+    /// 预置分类的覆盖（改过名 / 改过关键词才写这里）
+    @Published private(set) var overrides: [String: GenreGroup] = [:]
+    /// 分类里被手动移掉的歌单：groupID -> playlist id 集合
+    @Published private(set) var hiddenPlaylists: [String: Set<String>] = [:]
+
+    private let builtInKey = "melo.genres.hiddenBuiltIn"
+    private let overrideKey = "melo.genres.overrides"
+    private let hiddenPLKey = "melo.genres.hiddenPlaylists"
+
+    private init() {
+        let d = UserDefaults.standard
+        hiddenBuiltIn = Set(d.stringArray(forKey: builtInKey) ?? [])
+        if let data = d.data(forKey: overrideKey),
+           let map = try? JSONDecoder().decode([String: GenreGroup].self, from: data) {
+            overrides = map
+        }
+        if let data = d.data(forKey: hiddenPLKey),
+           let map = try? JSONDecoder().decode([String: Set<String>].self, from: data) {
+            hiddenPlaylists = map
+        }
+    }
+
+    func hideBuiltIn(_ cat: String) {
+        hiddenBuiltIn.insert(cat)
+        UserDefaults.standard.set(Array(hiddenBuiltIn), forKey: builtInKey)
+    }
+
+    func restoreBuiltIn(_ cat: String) {
+        hiddenBuiltIn.remove(cat)
+        UserDefaults.standard.set(Array(hiddenBuiltIn), forKey: builtInKey)
+    }
+
+    /// 预置分类的「有效版本」：改过就用覆盖值
+    func effective(_ group: GenreGroup) -> GenreGroup {
+        overrides[group.id] ?? group
+    }
+
+    func update(_ group: GenreGroup) {
+        if group.id.hasPrefix("custom-") {
+            CustomGenres.shared.update(group)
+        } else {
+            overrides[group.id] = group
+            if let data = try? JSONEncoder().encode(overrides) {
+                UserDefaults.standard.set(data, forKey: overrideKey)
+            }
+            objectWillChange.send()
+        }
+    }
+
+    func removeGroup(_ group: GenreGroup) {
+        if group.id.hasPrefix("custom-") {
+            CustomGenres.shared.remove(group)
+        } else {
+            hideBuiltIn(group.id)
+        }
+    }
+
+    func hidePlaylist(_ playlistID: String, in groupID: String) {
+        hiddenPlaylists[groupID, default: []].insert(playlistID)
+        if let data = try? JSONEncoder().encode(hiddenPlaylists) {
+            UserDefaults.standard.set(data, forKey: hiddenPLKey)
+        }
+        objectWillChange.send()
+    }
+
+    func isHidden(_ playlistID: String, in groupID: String) -> Bool {
+        hiddenPlaylists[groupID]?.contains(playlistID) ?? false
+    }
+
+    func restoreAll() {
+        hiddenBuiltIn = []
+        overrides = [:]
+        hiddenPlaylists = [:]
+        UserDefaults.standard.removeObject(forKey: builtInKey)
+        UserDefaults.standard.removeObject(forKey: overrideKey)
+        UserDefaults.standard.removeObject(forKey: hiddenPLKey)
+        objectWillChange.send()
     }
 }
