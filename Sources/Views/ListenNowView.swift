@@ -38,7 +38,8 @@ struct ListenNowView: View {
 
                     CarouselSection(
                         title: L("Recently Played"),
-                        items: library.recent.map { ShelfItem.track($0) },
+                        items: library.recent.filter { $0.source != "youtube" || SourcePrefs.shared.isEnabled("youtube") }
+                            .map { ShelfItem.track($0) },
                         onRemove: { item in
                             if case .track(let t) = item { library.removeRecent(t) }
                         },
@@ -48,7 +49,8 @@ struct ListenNowView: View {
 
                     CarouselSection(
                         title: L("My Favorites"),
-                        items: library.favorites.map { ShelfItem.track($0) },
+                        items: library.favorites.filter { $0.source != "youtube" || SourcePrefs.shared.isEnabled("youtube") }
+                            .map { ShelfItem.track($0) },
                         width: 132,
                         onRemove: { item in
                             if case .track(let t) = item { library.toggleFavorite(t) }
@@ -60,8 +62,11 @@ struct ListenNowView: View {
 
                     likedArtistsSection
 
-                    ForEach(shelves) { shelf in
-                        CarouselSection(title: shelf.title, items: shelf.items)
+                    // 关掉 YouTube 音源后：首页的 YouTube 货架整块不显示
+                    if SourcePrefs.shared.isEnabled("youtube") {
+                        ForEach(shelves) { shelf in
+                            CarouselSection(title: shelf.title, items: shelf.items)
+                        }
                     }
 
                     if loading && shelves.isEmpty {

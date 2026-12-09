@@ -20,13 +20,17 @@ struct ChartsView: View {
         NavigationView {
             ScrollView {
                 VStack(alignment: .leading, spacing: 26) {
-                    ForEach(ytShelves) { shelf in
-                        CarouselSection(title: shelf.title, items: shelf.items)
+                    // 关掉 YouTube 音源后，榜单里的 YouTube 货架整块不显示
+                    if SourcePrefs.shared.isEnabled("youtube") {
+                        ForEach(ytShelves) { shelf in
+                            CarouselSection(title: shelf.title, items: shelf.items)
+                        }
                     }
 
                     // YouTube 榜单抓失败时以前是整块消失，看着像「这个功能没做」。
                     // 现在留一行说明：国内网络没代理时 youtubei 基本必挂，这很常见。
-                    if ytShelves.isEmpty, let reason = failures["youtube"] {
+                    if SourcePrefs.shared.isEnabled("youtube"),
+                       ytShelves.isEmpty, let reason = failures["youtube"] {
                         VStack(alignment: .leading, spacing: 6) {
                             HStack(spacing: 8) {
                                 SectionHeader(title: L("YouTube Charts"))

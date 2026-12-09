@@ -134,10 +134,15 @@ struct SettingsView: View {
     @AppStorage(AudioCache.limitKey) private var cacheLimitMB = AudioCache.defaultLimitMB
     @AppStorage(VolumeShortcut.enabledKey) private var volumeSkipEnabled = true
     @AppStorage(VolumeShortcut.plusIsPreviousKey) private var volumePlusPrevious = true
+    /// 下拉触发距离可选项（pt）
+    private static let pullDistanceOptions = [60, 70, 80, 90, 100, 110, 120, 140, 160, 180, 200]
+
     /// 双击间隔可选项（毫秒）：最短 80，最长 900
     private static let volumeGapOptionsMin = [80, 100, 120, 150, 180, 200, 250, 300]
     private static let volumeGapOptionsMax = [300, 400, 500, 600, 700, 800, 900]
 
+    @AppStorage(LibraryPullSettings.enabledKey) private var pullToSettingsEnabled = true
+    @AppStorage(LibraryPullSettings.distanceKey) private var pullToSettingsDistance = LibraryPullSettings.defaultDistance
     @AppStorage(VolumeShortcut.minIntervalKey) private var volumeMinGapMs = VolumeShortcut.defaultMinMs
     @AppStorage(VolumeShortcut.maxIntervalKey) private var volumeMaxGapMs = VolumeShortcut.defaultMaxMs
     #if targetEnvironment(macCatalyst)
@@ -272,6 +277,28 @@ struct SettingsView: View {
                 Text(L("Playback"))
             } footer: {
                 Text(L("Double-press volume up for the previous track, volume down for the next one. Works while a track is playing; the volume itself is put back where it was.") + "\n两次按键的间隔要落在上面的区间内才算双击：太快是误触，太慢是两次独立的音量调节，都不会切歌。")
+            }
+
+            // 快捷手势设置：资料库下拉打开设置（可开关 + 可调距离）
+            Section {
+                Toggle("资料库下拉打开设置", isOn: $pullToSettingsEnabled)
+                if pullToSettingsEnabled {
+                    HStack {
+                        Text("触发距离")
+                        Spacer()
+                        Picker("", selection: $pullToSettingsDistance) {
+                            ForEach(Self.pullDistanceOptions, id: \.self) { d in
+                                Text("\(d) pt").tag(d)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                    }
+                }
+            } header: {
+                Text("快捷手势设置")
+            } footer: {
+                Text("在资料库列表顶部继续向下拉，把「资料库」这几个字拉离顶部超过设定距离，就会打开设置。距离调大更不容易误触，调小更容易触发；关掉开关则完全不会触发。")
             }
             #endif
 
@@ -586,6 +613,21 @@ struct SettingsView: View {
 /// 只在资料库这一条列表上监听 contentOffset：找不到自己的 UIScrollView 就一直重试，
 /// 绝不退化成「扫描整个窗口找最深的列表」——那正是以前「在设置页里下拉又开一层」的根因。
 /// 触发条件：正在拖动、且已经拉到顶部之外超过 90pt；2 秒内只触发一次。
+/// 资料库下拉打开设置：可开关、可调触发距离
+enum LibraryPullSettings {
+    static let enabledKey = "melo.libraryPull.enabled"
+    static let distanceKey = "melo.libraryPull.distance"
+    static let defaultDistance = 90
+
+    static var enabled: Bool {
+        (UserDefaults.standard.object(forKey: enabledKey) as? Bool) ?? true
+    }
+
+    static var distance: Double {
+        Double((UserDefaults.standard.object(forKey: distanceKey) as? Int) ?? defaultDistance)
+    }
+}
+
 struct TopPullDetector: UIViewRepresentable {
     let onTrigger: () -> Void
 
@@ -630,27 +672,27 @@ struct TopPullDetector: UIViewRepresentable {
             observation = sv.observe(\.contentOffset, options: [.new]) { [weak self] scroll, _ in
                 guard let self = self, scroll.isDragging else { return }
 
-                // 触发条件按「大标题被拉下来多少」算，而不是手指位移。
+                guard LibraryPullSettings.enabled else { return }
+
+                // 触发条件看「大标题被拉下来多少」：等于列表被拉出顶部的距离。
                 //
-                // 手指位移会被快速短甩攒够，也会被列表里横向卡片的同一个 pan 影响，
-                // 于是轻轻一划就开了设置、把歌单列表的正常滚动也打断。
-                // 现在直接看列表被拉出顶部多少 —— 这个值等于「资料库」这三个字下移的距离，
-                // 必须超过 130pt（约一个导航栏 + 大标题的高度）才算数。
+                // 上一版把条件堆到四条（距离 + contentSize + 方向 + 冷却），其中
+                // contentSize.height > bounds.height 在 SwiftUI 的 List 上并不可靠
+                // （内容高度带估算、有时还不等），结果就是完全拉不动 —— 等于功能被删掉。
+                // 现在只保留两条必须的：距离够、方向基本垂直。
                 let topOffset = -scroll.adjustedContentInset.top
                 let pull = topOffset - scroll.contentOffset.y
-                guard pull > 130 else { return }
+                let threshold = LibraryPullSettings.distance
+                guard pull >= threshold else { return }
 
-                // 只认能竖向滚动的这条列表：横向卡片 / 短内容一律不算
-                guard scroll.contentSize.height > scroll.bounds.height else { return }
-
-                // 方向必须基本垂直
+                // 方向基本垂直（横向抖动不算）
                 let t = scroll.panGestureRecognizer.translation(in: scroll)
-                guard abs(t.y) > abs(t.x) * 1.6 else { return }
+                guard abs(t.y) >= abs(t.x) else { return }
 
                 if Date().timeIntervalSince(self.lastFire) < 2 { return }
                 self.lastFire = Date()
                 DispatchQueue.main.async {
-                    Diagnostics.mark("library pull \(Int(pull))pt -> open settings")
+                    Diagnostics.mark("library pull \(Int(pull))pt >= \(Int(threshold))pt -> open settings")
                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                     self.onTrigger()
                 }
