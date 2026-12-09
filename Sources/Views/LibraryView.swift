@@ -134,6 +134,12 @@ struct SettingsView: View {
     @AppStorage(AudioCache.limitKey) private var cacheLimitMB = AudioCache.defaultLimitMB
     @AppStorage(VolumeShortcut.enabledKey) private var volumeSkipEnabled = true
     @AppStorage(VolumeShortcut.plusIsPreviousKey) private var volumePlusPrevious = true
+    /// 双击间隔可选项（毫秒）：最短 80，最长 900
+    private static let volumeGapOptionsMin = [80, 100, 120, 150, 180, 200, 250, 300]
+    private static let volumeGapOptionsMax = [300, 400, 500, 600, 700, 800, 900]
+
+    @AppStorage(VolumeShortcut.minIntervalKey) private var volumeMinGapMs = VolumeShortcut.defaultMinMs
+    @AppStorage(VolumeShortcut.maxIntervalKey) private var volumeMaxGapMs = VolumeShortcut.defaultMaxMs
     #if targetEnvironment(macCatalyst)
     @AppStorage(MacGestureSettings.horizontalTabs) private var macGestureTabs = true
     @AppStorage(MacGestureSettings.horizontalTracks) private var macGestureTracks = true
@@ -233,11 +239,39 @@ struct SettingsView: View {
                     }
                 if volumeSkipEnabled {
                     Toggle(L("Volume up skips back"), isOn: $volumePlusPrevious)
+
+                    // 双击间隔区间：两次按下的间隔必须落在 [最短, 最长] 内才算双击。
+                    // 太快是手滑连按（容易误切歌），太慢是两次独立的音量调节（会干扰调音量）。
+                    HStack {
+                        Text("双击间隔")
+                        Spacer()
+                        Picker("", selection: $volumeMinGapMs) {
+                            ForEach(Self.volumeGapOptionsMin, id: \.self) { ms in
+                                Text("\(ms)").tag(ms)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                        Text("–").foregroundColor(Theme.secondaryLabel)
+                        Picker("", selection: $volumeMaxGapMs) {
+                            ForEach(Self.volumeGapOptionsMax, id: \.self) { ms in
+                                Text("\(ms) ms").tag(ms)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                    }
+                    .onChange(of: volumeMinGapMs) { value in
+                        if value > volumeMaxGapMs { volumeMaxGapMs = value }
+                    }
+                    .onChange(of: volumeMaxGapMs) { value in
+                        if value < volumeMinGapMs { volumeMinGapMs = value }
+                    }
                 }
             } header: {
                 Text(L("Playback"))
             } footer: {
-                Text(L("Double-press volume up for the previous track, volume down for the next one. Works while a track is playing; the volume itself is put back where it was."))
+                Text(L("Double-press volume up for the previous track, volume down for the next one. Works while a track is playing; the volume itself is put back where it was.") + "\n两次按键的间隔要落在上面的区间内才算双击：太快是误触，太慢是两次独立的音量调节，都不会切歌。")
             }
             #endif
 

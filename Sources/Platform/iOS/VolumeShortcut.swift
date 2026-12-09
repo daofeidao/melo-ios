@@ -28,6 +28,34 @@ enum VolumeShortcut {
     /// 音量＋ 双击 = 上一首（默认）。关掉则音量＋ = 下一首。
     static let plusIsPreviousKey = "melo.volumePlusPrevious"
 
+    /// 双击间隔区间（毫秒）：两次按键的间隔必须落在 [min, max] 之内才算一次双击。
+    /// 太快是手滑连按（会误切歌），太慢是两次独立的音量操作 —— 两边都排除，
+    /// 顺带让「只想调音量」不被当成切歌。
+    static let minIntervalKey = "melo.volumeDoublePressMinMs"
+    static let maxIntervalKey = "melo.volumeDoublePressMaxMs"
+
+    /// 允许选择的范围（界面上按这个给选项）
+    static let minIntervalFloor = 80
+    static let maxIntervalCeiling = 900
+    static let defaultMinMs = 150
+    static let defaultMaxMs = 600
+
+    static var minIntervalMs: Int {
+        get {
+            let v = UserDefaults.standard.object(forKey: minIntervalKey) as? Int ?? defaultMinMs
+            return min(max(v, minIntervalFloor), maxIntervalCeiling)
+        }
+        set { UserDefaults.standard.set(max(newValue, minIntervalFloor), forKey: minIntervalKey) }
+    }
+
+    static var maxIntervalMs: Int {
+        get {
+            let v = UserDefaults.standard.object(forKey: maxIntervalKey) as? Int ?? defaultMaxMs
+            return min(max(v, minIntervalFloor), maxIntervalCeiling)
+        }
+        set { UserDefaults.standard.set(min(newValue, maxIntervalCeiling), forKey: maxIntervalKey) }
+    }
+
     static var plusIsPrevious: Bool {
         get {
             let defaults = UserDefaults.standard
@@ -87,8 +115,10 @@ final class VolumeShortcutMonitor {
     private var onPrevious: (() -> Void)?
     private var canTrigger: (() -> Bool)?
 
-    /// 人手双击间隔通常 0.25~0.5 秒
-    private let window: TimeInterval = 0.6
+    /// 双击间隔上限（秒）：来自设置，默认 600ms
+    private var maxInterval: TimeInterval { Double(VolumeShortcut.maxIntervalMs) / 1000 }
+    /// 双击间隔下限（秒）：低于它算手滑连按，不切歌
+    private var minInterval: TimeInterval { Double(VolumeShortcut.minIntervalMs) / 1000 }
     /// 同一按键被多路上报的合并窗口
     private let mergeWindow: TimeInterval = 0.18
 
@@ -218,15 +248,18 @@ final class VolumeShortcutMonitor {
         lastKeyVolume = after
 
         if direction > 0 {
-            if now.timeIntervalSince(pendingUp) <= window {
+            let gap = now.timeIntervalSince(pendingUp)
+            if gap <= maxInterval, gap >= minInterval {
                 pendingUp = .distantPast
                 fire(direction: 1)
             } else {
+                // 太快（手滑连按）或太慢（两次独立的音量操作）都重新开始计时
                 pendingUp = now
                 originVolume = before
             }
         } else {
-            if now.timeIntervalSince(pendingDown) <= window {
+            let gap = now.timeIntervalSince(pendingDown)
+            if gap <= maxInterval, gap >= minInterval {
                 pendingDown = .distantPast
                 fire(direction: -1)
             } else {
