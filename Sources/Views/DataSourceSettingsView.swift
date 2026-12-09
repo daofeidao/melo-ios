@@ -37,25 +37,19 @@ struct DataSourceSettingsView: View {
         List {
             // MARK: 1 音乐源（开关 + 登录 / 验证 + 系统级拖动排序）
             Section {
-                if #available(iOS 16.0, *) {
-                    // 官方做法：把绑定交给 ForEach，并声明 editActions: .move。
-                    // 系统自动合成「长按抬起 → 跟手拖动 → 其它行让位 → 震动」这套交互，
-                    // 不需要 EditMode、不需要编辑按钮，也不会像自研手势那样和 List 抢事件卡死。
-                    ForEach($ordered, editActions: .move) { $info in
-                        sourceRow(info)
-                    }
-                } else {
-                    // iOS 15：只能靠编辑态里的 onMove，交互与上面一致但没有动画细节
-                    ForEach(prefs.orderedBuiltIn) { info in
-                        sourceRow(info)
-                    }
-                    .onMove { prefs.move(from: $0, to: $1) }
+                // 统一走「该 Section 常驻编辑态 + onMove」：
+                // iOS 15/16 都能拖，行右侧会出现系统的拖动把手（≡），按住行也能直接拖。
+                // editActions: .move 在部分 16.x 上不出手势，所以不再依赖它。
+                ForEach(prefs.orderedBuiltIn) { info in
+                    sourceRow(info)
                 }
+                .onMove { prefs.move(from: $0, to: $1) }
             } header: {
                 Text("音乐源")
             } footer: {
-                Text("长按任意一行可以直接上下拖动调整顺序，不用先点「编辑」。同一首歌有多个音源都能播时，排在前的先用；关掉的音源完全不参与解析。右侧按钮是各平台的登录 / 验证，只影响音质与 VIP 曲目，不改变这里的顺序。")
+                Text("按住任意一行就能拖动调整顺序（行右侧也有拖动把手），不用先点「编辑」。同一首歌有多个音源都能播时，排在前的先用；关掉的音源完全不参与解析。右侧按钮是各平台的登录 / 验证，只影响音质与 VIP 曲目，不改变这里的顺序。")
             }
+            .environment(\.editMode, .constant(.active))
 
             // MARK: 3 YouTube 播放方式
             Section {

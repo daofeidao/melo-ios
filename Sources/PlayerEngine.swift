@@ -66,6 +66,10 @@ final class PlayerEngine: ObservableObject {
     @Published var sheetOpen = false
 
     private let player = AVPlayer()
+    /// 目标曲目的时长（来自列表元数据）。用来识别音源返回的「试听提示音」：
+    /// 酷我对没有权限的曲目会回一段约 13 秒的「已为您开启免费听歌权限」音频，
+    /// 目标明明是整首歌却只拿到十几秒，一律判定为提示音。
+    private var expectedDuration: Double = 0
 
     /// 播放页要拿到同一个 AVPlayer 才能挂 AVPlayerLayer 显示画面
     var avPlayer: AVPlayer { player }
@@ -187,6 +191,16 @@ final class PlayerEngine: ObservableObject {
             if let itemDuration = self.player.currentItem?.duration, itemDuration.isNumeric {
                 let value = itemDuration.seconds
                 if value.isFinite, value > 0, abs(value - self.duration) > 1 {
+                    // 试听提示音拦截：目标是整首歌（> 60 秒），实际流却不到 25 秒
+                    if value < 25, self.expectedDuration > 60 {
+                        Diagnostics.mark("trial clip detected \(Int(value))s / target \(Int(self.expectedDuration))s → stop")
+                        self.player.pause()
+                        self.player.replaceCurrentItem(with: nil)
+                        self.isPlaying = false
+                        self.isLoading = false
+                        self.errorText = "这个音源这次返回的是试听提示音（约 13 秒），已停止。请在播放页切换到其它音源，或再试一次。"
+                        return
+                    }
                     self.duration = value
                     self.updateNowPlaying()
                 }
@@ -732,6 +746,7 @@ final class PlayerEngine: ObservableObject {
         progressClock.buffered = 0
         pendingSeekSeconds = nil
         duration = Double(track.duration)
+        expectedDuration = Double(track.duration)
         updateNowPlaying()
 
         // 先把旧音频停掉再解析：界面已经换了新歌，耳朵里不能还是上一首。

@@ -596,29 +596,27 @@ struct TopPullDetector: UIViewRepresentable {
             observation = sv.observe(\.contentOffset, options: [.new]) { [weak self] scroll, _ in
                 guard let self = self, scroll.isDragging else { return }
 
-                // 只认「从列表顶部向下长拉」这一种手势。
+                // 触发条件按「大标题被拉下来多少」算，而不是手指位移。
                 //
-                // 之前这里用绝对偏移 contentOffset.y <= -90 判断：列表本身有
-                // 状态栏 + 搜索栏带来的顶部 inset，静止时 offset 就已经是负数，
-                // 于是任何一次轻微拖动（哪怕横向划、往上滚）都会被当成「拉到 -90」，
-                // 设置页就这么被误触开了 —— 这个 bug 是这么累积下来的。
-                //
-                // 现在改用 pan 的位移（相对手势起点，不受 inset 影响）：
-                //   1) 必须明显向下：> 110pt（下拉刷新的行业阈值约 60–64pt，
-                //      「拉出新页面」是更强的意图，取接近两倍，太浅又会退回到误触）；
-                //   2) 必须基本垂直：横向分量不能超过纵向的 60%；
-                //   3) 必须已经在顶部：否则从列表中间往下拽也会算数。
-                let pan = scroll.panGestureRecognizer
-                let translation = pan.translation(in: scroll)
-                guard translation.y > 110,
-                      abs(translation.x) < translation.y * 0.6 else { return }
+                // 手指位移会被快速短甩攒够，也会被列表里横向卡片的同一个 pan 影响，
+                // 于是轻轻一划就开了设置、把歌单列表的正常滚动也打断。
+                // 现在直接看列表被拉出顶部多少 —— 这个值等于「资料库」这三个字下移的距离，
+                // 必须超过 130pt（约一个导航栏 + 大标题的高度）才算数。
                 let topOffset = -scroll.adjustedContentInset.top
-                guard scroll.contentOffset.y <= topOffset + 1 else { return }
+                let pull = topOffset - scroll.contentOffset.y
+                guard pull > 130 else { return }
+
+                // 只认能竖向滚动的这条列表：横向卡片 / 短内容一律不算
+                guard scroll.contentSize.height > scroll.bounds.height else { return }
+
+                // 方向必须基本垂直
+                let t = scroll.panGestureRecognizer.translation(in: scroll)
+                guard abs(t.y) > abs(t.x) * 1.6 else { return }
 
                 if Date().timeIntervalSince(self.lastFire) < 2 { return }
                 self.lastFire = Date()
                 DispatchQueue.main.async {
-                    Diagnostics.mark("library pull \(Int(translation.y))pt -> open settings")
+                    Diagnostics.mark("library pull \(Int(pull))pt -> open settings")
                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                     self.onTrigger()
                 }
