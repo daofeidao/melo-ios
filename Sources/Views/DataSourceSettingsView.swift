@@ -1,5 +1,4 @@
 import SwiftUI
-import UniformTypeIdentifiers
 
 /// 音源设置页（合并版）。
 ///
@@ -31,8 +30,13 @@ struct DataSourceSettingsView: View {
     @State private var activeSheet: ActiveSheet?
     @State private var customName = ""
     @State private var customTemplate = ""
-    /// 正在被拖动的音源 id（长按拖起后用于换位判定）
+    /// 正在被拖动的音源 id（长按抬起后用于换位判定）
     @State private var draggingID: String?
+    /// 拖动中的位移（跟随手指）与上一次的累计位移
+    @State private var dragDelta: CGFloat = 0
+    @State private var lastTranslation: CGFloat = 0
+    /// 每行实测高度，用来算「跨过几行」
+    @State private var rowHeights: [String: CGFloat] = [:]
 
     var body: some View {
         List {
@@ -40,16 +44,20 @@ struct DataSourceSettingsView: View {
             Section {
                 ForEach(prefs.orderedBuiltIn) { info in
                     sourceRow(info)
-                        .contentShape(Rectangle())
-                        .onDrag {
-                            draggingID = info.id
-                            return NSItemProvider(object: info.id as NSString)
-                        }
-                        .onDrop(of: [UTType.text], delegate: SourceDropDelegate(
-                            targetID: info.id,
-                            draggingID: $draggingID,
-                            onSwap: { from, to in swapOrder(from: from, to: to) }
-                        ))
+                        .background(
+                            GeometryReader { proxy in
+                                Color.clear.preference(
+                                    key: SourceRowHeightKey.self,
+                                    value: [info.id: proxy.size.height]
+                                )
+                            }
+                        )
+                        .offset(y: draggingID == info.id ? dragDelta : 0)
+                        .zIndex(draggingID == info.id ? 1 : 0)
+                        .shadow(color: .black.opacity(draggingID == info.id ? 0.18 : 0),
+                                radius: draggingID == info.id ? 10 : 0,
+                                y: draggingID == info.id ? 4 : 0)
+                        .highPriorityGesture(dragGesture(for: info))
                 }
             } header: {
                 Text("音乐源")
@@ -165,6 +173,7 @@ struct DataSourceSettingsView: View {
             }
         }
         .listStyle(InsetGroupedListStyle())
+        .onPreferenceChange(SourceRowHeightKey.self) { rowHeights = $0 }
         .navigationTitle("音乐源")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $activeSheet) { sheet in
@@ -212,14 +221,54 @@ struct DataSourceSettingsView: View {
         .padding(.vertical, 2)
     }
 
-    /// 长按拖拽换位：把 from 移到 to 当时的位置，并立刻写回顺序。
-    private func swapOrder(from: String, to: String) {
-        var ids = prefs.orderedBuiltIn.map(\.id)
-        guard let f = ids.firstIndex(of: from), let t = ids.firstIndex(of: to), f != t else { return }
-        withAnimation(.easeInOut(duration: 0.18)) {
-            ids.move(fromOffsets: IndexSet(integer: f), toOffset: t > f ? t + 1 : t)
-            prefs.setOrder(ids)
-        }
+    /// 长按抬起 → 跟手拖动 → 跨过一行就换位。
+    ///
+    /// 不用系统拖放（onDrag/onDrop）：那套只有半透明拖拽预览，行本身不会跟着手指走，
+    /// 手感是「拖起一个影子放到别处」，和安卓那边、以及系统控制中心的拖动不是一回事。
+    private func dragGesture(for info: SourcePrefs.SourceInfo) -> some Gesture {
+        LongPressGesture(minimumDuration: 0.22)
+            .sequenced(before: DragGesture(minimumDistance: 0))
+            .onChanged { value in
+                switch value {
+                case .first(true):
+                    guard draggingID == nil else { return }
+                    draggingID = info.id
+                    dragDelta = 0
+                    lastTranslation = 0
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                case .second(true, let drag):
+                    guard draggingID == info.id, let drag = drag else { return }
+                    let delta = drag.translation.height - lastTranslation
+                    lastTranslation = drag.translation.height
+                    dragDelta += delta
+
+                    let rowHeight = max(1, rowHeights[info.id] ?? 58)
+                    let steps = Int(dragDelta / rowHeight)
+                    guard steps != 0 else { return }
+                    let list = prefs.orderedBuiltIn
+                    guard let from = list.firstIndex(where: { $0.id == info.id }) else { return }
+                    let to = min(max(0, from + steps), list.count - 1)
+                    guard to != from else {
+                        // 已经到顶/到底：吃掉这段位移，避免手指回来时突然跳位
+                        dragDelta -= CGFloat(steps) * rowHeight
+                        return
+                    }
+                    withAnimation(.easeInOut(duration: 0.14)) {
+                        prefs.move(from: IndexSet(integer: from), to: to > from ? to + 1 : to)
+                    }
+                    dragDelta -= CGFloat(steps) * rowHeight
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                default:
+                    break
+                }
+            }
+            .onEnded { _ in
+                withAnimation(.easeOut(duration: 0.16)) {
+                    draggingID = nil
+                    dragDelta = 0
+                    lastTranslation = 0
+                }
+            }
     }
 
     private func bindingRow(icon: String, title: String, detail: String, locked: Bool) -> some View {
@@ -346,24 +395,10 @@ struct ArtistBindingEditView: View {
     }
 }
 
-/// 长按拖拽换位：拖到某一行上就与它换位，松手结束。
-/// 不用 EditMode，也不需要右上角「编辑」按钮——和系统里直接拖动排序的手感一致。
-private struct SourceDropDelegate: DropDelegate {
-    let targetID: String
-    @Binding var draggingID: String?
-    let onSwap: (String, String) -> Void
-
-    func dropEntered(info: DropInfo) {
-        guard let from = draggingID, from != targetID else { return }
-        onSwap(from, targetID)
-    }
-
-    func dropUpdated(info: DropInfo) -> DropProposal? {
-        DropProposal(operation: .move)
-    }
-
-    func performDrop(info: DropInfo) -> Bool {
-        draggingID = nil
-        return true
+/// 行高收集：拖动排序时用来算跨过了几行
+private struct SourceRowHeightKey: PreferenceKey {
+    static var defaultValue: [String: CGFloat] = [:]
+    static func reduce(value: inout [String: CGFloat], nextValue: () -> [String: CGFloat]) {
+        value.merge(nextValue(), uniquingKeysWith: { $1 })
     }
 }
