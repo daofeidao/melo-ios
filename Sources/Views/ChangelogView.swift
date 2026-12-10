@@ -12,6 +12,11 @@ struct ChangelogEntry: Identifiable {
 enum Changelog {
     static var entries: [ChangelogEntry] {
         [
+            ChangelogEntry(version: "4.4.5", date: "2026-12-10", notes: [
+                "音乐源行排版修正：编辑态常开会自动给行加左侧缩进、给右侧拖动把手留宽度，原来 12pt 间距 + 固定宽按钮一挤，文字不齐还很挤。现在间距收到 8pt、名称与状态优先占位、登录按钮固定宽度、开关缩到 0.88，并去掉行的额外缩进。",
+                "修「设置里拖过的音源顺序，播放页的音源面板没跟着变」：面板原来读的是内置固定顺序，现在读拖动后的顺序。",
+                "修「从备份恢复点了文件没反应」：换成原生 UIDocumentPicker（asCopy = true，先复制进沙盒再读），不再依赖 fileImporter —— 它和 fileExporter 挂一起会互相顶掉，而且安全作用域 URL 经常读失败。",
+            ]),
             ChangelogEntry(version: "4.4.4", date: "2026-12-10", notes: [
                 "修「控制中心卡片不显示本 App 图标、点击无落点」：上一版加的 ExternalContentIdentifier 在 iOS 15 上会被当成「外部内容」，系统反而不把会话归属给本 App。已移除，只保留标准队列字段 + beginReceivingRemoteControlEvents。",
             ]),

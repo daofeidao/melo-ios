@@ -78,16 +78,15 @@ struct RootView: View {
                 if index == 3 { SearchCoordinator.shared.popToRoot() }
             }
         )
-        #if targetEnvironment(macCatalyst)
-        // Mac：改用 overlay 打开播放页。fullScreenCover 在 Catalyst 上的呈现
-        // 链路（转场 + presented VC）是「一点播放条就退」的另一嫌疑，直接绕开。
-        // 顶出来的效果一致：整屏盖住，播放页里下滑/点箭头收起。
+        // 播放页统一用 overlay 叠在 TabView 之上（iOS 与 Mac 一致）。
+        // 为什么不用 fullScreenCover：它是系统独立 VC，容器背景不可控（黑底），
+        // 播放页下滑时底下露出来的是黑，而不是底层列表页 —— 这就是「底层页面
+        // 上移呈现」一直做不出来的根因。改成 overlay 后，播放页就是 ZStack 顶层，
+        // 下滑时底下实时透出 TabView，跟 Apple Music 一样：播放页像卡片一样
+        // 跟手滑下去，底层页面自然上移到表层。
         .overlay(
             Group {
                 if player.opensFullPlayer {
-                    // environmentObject 会自动透传，这里不用再手动塞。
-                    // 必须显式撑满 overlay，否则 ZStack 缺尺寸约束会被压成 0×0 ——
-                    // 这就是「播放器界面看不见」的根因。
                     PlayerView()
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .ignoresSafeArea()
@@ -96,11 +95,6 @@ struct RootView: View {
                 }
             }
         )
-        #else
-        .fullScreenCover(isPresented: $player.opensFullPlayer) {
-            PlayerView()
-        }
-        #endif
         .sheet(isPresented: $showSettings) {
             NavigationView {
                 SettingsView()

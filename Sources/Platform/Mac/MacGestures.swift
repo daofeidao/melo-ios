@@ -163,44 +163,16 @@ final class MacGestures: NSObject, UIGestureRecognizerDelegate {
         let isVertical   = abs(velocity.y) >= abs(velocity.x) * axisRatio
         let playerOpen   = PlayerEngine.shared.opensFullPlayer
 
-        // 卡片（设置等）盖在最上层时，手势绝不能穿透。
-        // 之前这里会照常切栏目 / 调音量，底下 tab 在卡片底下换掉，
-        // 卡片上两指一滑就整个卡住。这里只认「向右滑 = 退出卡片」。
-        if GestureContext.sheetOpen {
-            if isHorizontal, velocity.x > 0 {
-                Diagnostics.mark("gesture 2f: sheet right→dismiss")
-                NotificationCenter.default.post(name: .meloDismissSettings, object: nil)
-            }
-            return
-        }
-
-        if isHorizontal {
-            let goForward = velocity.x < 0
-            if playerOpen {
+        // 播放页打开时优先处理播放页自己的手势（切歌/关浮层），
+        // 不受下面「二级页面」判断影响 —— 播放页是 overlay，不是导航栈/卡片。
+        if playerOpen {
+            if isHorizontal {
                 guard MacGestureSettings.on(MacGestureSettings.horizontalTracks) else { return }
+                let goForward = velocity.x < 0
                 Diagnostics.mark("gesture 2f: \(goForward ? "left→next" : "right→prev")")
                 if goForward { PlayerEngine.shared.next() } else { PlayerEngine.shared.previous() }
-            } else {
-                // 右滑先当「返回」：关掉卡片（设置等）、退回上一个页面。
-                // 只有在四个主栏目（没有可返回的页面）才轮到切栏目。
-                if !goForward, navigateBackIfPossible() { return }
-                // 左滑在二级页面里不切栏目——把手势让给页面自己的横向交互
-                if goForward, canNavigateBack() { return }
-
-                let mode = MacGestureSettings.str(MacGestureSettings.tabSwipeMode, "two-bg")
-                guard mode != "off", MacGestureSettings.on(MacGestureSettings.horizontalTabs) else { return }
-                // 用户要求：不再判断滑动快慢（快慢阈值经常导致「没反应」）。
-                // 改为纯位置判断——鼠标落在横向可滚动的列表上就只滚列表，
-                // 落在空白处就切栏目。
-                if mode == "two-bg" {
-                    let point = recognizer.location(in: view)
-                    if isOnScrollView(at: point, in: view) { return }
-                }
-                switchTab(goForward ? 1 : -1)
-            }
-        } else if isVertical {
-            if playerOpen {
-                // 播放页打开时：两指下滑关闭播放页；两指上滑打开「播放源」面板。
+            } else if isVertical {
+                // 两指下滑关闭播放页；两指上滑打开「播放源」面板。
                 if velocity.y > 0 {
                     guard MacGestureSettings.on(MacGestureSettings.swipeDismiss) else { return }
                     // 浮层（播放源/待播清单）开着时，下滑先关浮层，别直接退播放页
@@ -213,8 +185,7 @@ final class MacGestures: NSObject, UIGestureRecognizerDelegate {
                     PlayerEngine.shared.opensFullPlayer = false
                 } else {
                     // 上滑打开浮层，按鼠标位置分区：
-                    // 左侧 1/3 → 播放清单（历史 + 待播）；中间和右侧 → 音乐源。
-                    // 两者互斥，避免「想开清单却开了音源」。
+                    // 左侧 1/3 → 播放清单；中间和右侧 → 音乐源。
                     let point = recognizer.location(in: view)
                     let leftZone = point.x < view.bounds.width / 3
                     Diagnostics.mark("gesture 2f: up→\(leftZone ? "playlist" : "sources")")
@@ -223,8 +194,46 @@ final class MacGestures: NSObject, UIGestureRecognizerDelegate {
                         object: nil
                     )
                 }
-                return
             }
+            return
+        }
+
+        // 卡片（设置等）盖在最上层时，手势绝不能穿透。
+        // 之前这里会照常切栏目 / 调音量，底下 tab 在卡片底下换掉，
+        // 卡片上两指一滑就整个卡住。这里只认「向右滑 = 退出卡片」。
+        //
+        // 判断「是否在二级页面」不再依赖 GestureContext.sheetOpen 这个单一 bool
+        // （它在设置页 push 子页面时会被 onDisappear 误置 false，导致手势穿透）。
+        // 改用 canNavigateBack() 实时查导航栈 / presented，永远准确。
+        //
+        // 用户要求（Mac 设置页 2 指上滑崩溃）：设置页里上滑不要触发任何返回/退出，
+        // 只保留「右滑（左→右）返回」。所以这里上滑、下滑、左滑一律 return，不做任何事。
+        if canNavigateBack() {
+            if isHorizontal, velocity.x > 0 {
+                Diagnostics.mark("gesture 2f: back→dismiss card")
+                NotificationCenter.default.post(name: .meloDismissSettings, object: nil)
+            }
+            // 上滑 / 下滑 / 左滑：全部忽略，绝不触发返回、切栏目或调音量。
+            return
+        }
+
+        if isHorizontal {
+            let goForward = velocity.x < 0
+            // 右滑先当「返回」（其实上面 canNavigateBack 已兜住，这里只剩主页面）。
+            // 只有在四个主栏目（没有可返回的页面）才轮到切栏目。
+            if !goForward, navigateBackIfPossible() { return }
+            if goForward, canNavigateBack() { return }
+
+            let mode = MacGestureSettings.str(MacGestureSettings.tabSwipeMode, "two-bg")
+            guard mode != "off", MacGestureSettings.on(MacGestureSettings.horizontalTabs) else { return }
+            // 用户要求：不再判断滑动快慢。改为纯位置判断——
+            // 鼠标落在横向可滚动的列表上就只滚列表，落在空白处就切栏目。
+            if mode == "two-bg" {
+                let point = recognizer.location(in: view)
+                if isOnScrollView(at: point, in: view) { return }
+            }
+            switchTab(goForward ? 1 : -1)
+        } else if isVertical {
             // 鼠标落在可滚动内容上时，两指上下 = 滚动列表。
             // 手势识别器和 ScrollView 是同时工作的（cancelsTouchesInView = false），
             // 不拦的话每滚一下就顺手调一次系统音量，设置页那种长列表更是滚一路调一路，

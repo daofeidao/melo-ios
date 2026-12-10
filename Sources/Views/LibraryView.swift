@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 struct LibraryView: View {
@@ -186,7 +187,6 @@ struct SettingsView: View {
 
     // 备份 / 恢复
     @State private var exporting = false
-    @State private var importing = false
     @State private var exportDocument: BackupDocument?
     @State private var alertTitle = ""
     @State private var alertText = ""
@@ -401,7 +401,7 @@ struct SettingsView: View {
                     }
                 }
                 Button {
-                    importing = true
+                    presentRestorePicker()
                 } label: {
                     HStack {
                         Text(L("Restore from Backup"))
@@ -522,25 +522,11 @@ struct SettingsView: View {
                 )
             }
         }
-        // 导入器不再和 fileExporter 挂在同一条修饰链上：
-        // 两者同时挂在一个视图时，iOS 15/16 会把其中一个顶掉，
-        // 表现就是「点了文件没任何反应」。挪到 background 上各走各的。
-        .background(
-            Color.clear.fileImporter(
-                isPresented: $importing,
-                allowedContentTypes: [.json, .data, .plainText]
-            ) { result in
-                switch result {
-                case .success(let url):
-                    restore(from: url)
-                case .failure(let error):
-                    show(
-                        title: L("Backup & Restore"),
-                        message: String(format: L("Restore failed: %@"), error.localizedDescription)
-                    )
-                }
-            }
-        )
+        // 导入用 UIKit 直接 present 的 UIDocumentPicker：
+        // 之前用 .sheet 包 UIDocumentPicker，和同一个 List 上的 .fileExporter /
+        // 多个 .alert 在 iOS 15 上会互相顶掉 —— 点「恢复」后选择器弹不出来，
+        // 或弹出后选文件没有任何反应（回调被吞）。绕开 SwiftUI 的 sheet 栈，
+        // 从当前 window 的顶层 VC 直接 present，稳定可靠。
         .alert(
             updateOffer.map { String(format: L("New version %@"), $0.version) } ?? "",
             isPresented: Binding(
@@ -635,6 +621,45 @@ struct SettingsView: View {
                 message: String(format: L("Export failed: %@"), error.localizedDescription)
             )
         }
+    }
+
+    /// 恢复：从当前 window 顶层 VC 直接 present UIDocumentPicker。
+    /// 不再用 SwiftUI 的 .sheet 包裹 —— 它和同 List 上的 .fileExporter 在 iOS 15
+    /// 会互相顶掉，表现就是点「恢复」没反应、选文件后回调被吞。
+    private func presentRestorePicker() {
+        let picker = UIDocumentPickerViewController(
+            forOpeningContentTypes: [.json, .data, .plainText],
+            asCopy: true
+        )
+        picker.allowsMultipleSelection = false
+        picker.shouldShowFileExtensions = true
+
+        // 用关联对象强持有 delegate，直到选择器被关闭，避免临时对象被释放导致回调丢失。
+        // SettingsView 是 struct，闭包直接捕获值拷贝（@State 走引用语义，仍能更新状态）。
+        let delegate = RestorePickerDelegate { url in
+            self.restore(from: url)
+        }
+        picker.delegate = delegate
+        objc_setAssociatedObject(picker, &RestorePickerDelegateKey, delegate, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+
+        guard let top = Self.topViewController() else {
+            show(title: L("Backup & Restore"),
+                 message: L("Could not present the file picker."))
+            return
+        }
+        top.present(picker, animated: true)
+    }
+
+    /// 找当前 window 最顶层的 VC（能 present 的那个）。
+    private static func topViewController(_ base: UIViewController? = nil) -> UIViewController? {
+        let root = base
+            ?? UIApplication.shared.connectedScenes
+                .compactMap { ($0 as? UIWindowScene)?.keyWindow }
+                .first?.rootViewController
+        if let nav = root as? UINavigationController { return topViewController(nav.visibleViewController) }
+        if let tab = root as? UITabBarController { return topViewController(tab.selectedViewController) }
+        if let presented = root?.presentedViewController { return topViewController(presented) }
+        return root
     }
 
     private func restore(from url: URL) {
@@ -785,4 +810,22 @@ struct TopPullDetector: UIViewRepresentable {
             return nil
         }
     }
+}
+
+/// 备份恢复选择器的 delegate：强持有回调闭包。
+/// 关联对象（objc_setAssociatedObject）会随 picker 一起存活到关闭，
+/// 保证 didPick 回调时 delegate 还在 —— 这是「选文件没反应」的另一处隐患。
+private var RestorePickerDelegateKey: UInt8 = 0
+
+private final class RestorePickerDelegate: NSObject, UIDocumentPickerDelegate {
+    let onPick: (URL) -> Void
+    init(onPick: @escaping (URL) -> Void) { self.onPick = onPick }
+
+    func documentPicker(_ controller: UIDocumentPickerViewController,
+                        didPickDocumentsAt urls: [URL]) {
+        guard let url = urls.first else { return }
+        onPick(url)
+    }
+
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {}
 }

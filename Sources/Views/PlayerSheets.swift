@@ -89,7 +89,8 @@ struct PlayerSourceSheet: View {
         var available: [SourceEntry] = []
         var unavailable: [SourceEntry] = []
 
-        for info in prefs.builtIn {
+        // 顺序跟设置里拖出来的保持一致，不再用内置的固定顺序
+        for info in prefs.orderedBuiltIn {
             let ok = prefs.isEnabled(info.id)
             let entry = SourceEntry(id: info.id, name: info.name, available: ok)
             if ok { available.append(entry) } else { unavailable.append(entry) }
@@ -99,11 +100,12 @@ struct PlayerSourceSheet: View {
             available.append(entry)
         }
 
-        // 当前正在用的源提到最前
-        available.sort { a, b in
-            if a.id == active { return true }
-            if b.id == active { return false }
-            return false
+        // 当前正在用的源提到最前：用稳定分区，不动其余元素的相对顺序。
+        // 之前用 sort 比较器（两个都不是 active 时返回 false）违反 strict weak ordering，
+        // Swift 的 sort 会把设置页拖好的顺序打乱 —— 这就是「播放页源顺序没跟着变」的根因。
+        if let idx = available.firstIndex(where: { $0.id == active }), idx > 0 {
+            let current = available.remove(at: idx)
+            available.insert(current, at: 0)
         }
         return available + unavailable
     }

@@ -186,30 +186,43 @@ struct DataSourceSettingsView: View {
 
     /// 一行音源：名称 + 状态、登录按钮、启用开关。三件事合在一行，不再拆成两块。
     private func sourceRow(_ info: SourcePrefs.SourceInfo) -> some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 3) {
+        // 编辑态常开：系统会给行加左侧缩进（给拖动把手让位）+ 右侧留把手宽度，
+        // 文字就跟着被顶进去、不左对齐。这里用负 leading 把缩进顶回去，
+        // 文字真正贴左，按钮和开关收成最小宽度，不再拥挤。
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(info.name)
                     .font(.system(size: 16))
+                    .lineLimit(1)
+                    .layoutPriority(1)
                 Text(statusText(info))
                     .font(.system(size: 12))
                     .foregroundColor(Theme.secondaryLabel)
+                    .lineLimit(1)
+                    .layoutPriority(1)
             }
-            Spacer(minLength: 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+
             if info.login != .none {
                 Button(actionText(info)) {
                     activeSheet = .webLogin(info)
                 }
-                .font(.system(size: 14))
+                .font(.system(size: 13))
+                .lineLimit(1)
+                .fixedSize()
                 .buttonStyle(PlainButtonStyle())
                 .foregroundColor(prefs.cookie(info.id) != nil ? Theme.secondaryLabel : Theme.accent)
             }
+
             Toggle("", isOn: Binding(
                 get: { prefs.isEnabled(info.id) },
                 set: { prefs.setEnabled(info.id, $0) }
             ))
             .labelsHidden()
+            .scaleEffect(0.82)
+            .frame(width: 44)
         }
-        .padding(.vertical, 2)
+        .listRowInsets(EdgeInsets(top: 7, leading: -16, bottom: 7, trailing: 4))
     }
 
     private func bindingRow(icon: String, title: String, detail: String, locked: Bool) -> some View {

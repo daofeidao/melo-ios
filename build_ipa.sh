@@ -167,9 +167,19 @@ PLIST_VER=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP
 say "包内版本: $PLIST_VER ($(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Info.plist" 2>/dev/null || echo '?'))"
 
 # ---------- 伪签（免开发者账号，供 TrollStore） ----------
+# 关键：ldid 必须带上 entitlements，尤其是 com.apple.background.audio（后台音频）。
+# 没有它，TrollStore 安装的 App 后台音频会话不成立，锁屏/控制中心的
+# 「正在播放」卡片就不显示本 App 的图标和名字（标题/封面却可能在）。
+# TrollStore 安装时会保留 IPA 二进制里已有的 entitlements，所以这里注入即可。
+ENT_PLIST="Support/Melo.entitlements"
 if [ "$HAVE_LDID" -eq 1 ]; then
-  say "ldid 伪签主二进制"
-  ldid -S "$APP/$BIN_NAME"
+  if [ -f "$ENT_PLIST" ]; then
+    say "ldid 伪签主二进制（带 entitlements）"
+    ldid -S"$ENT_PLIST" "$APP/$BIN_NAME"
+  else
+    say "ldid 伪签主二进制（无 entitlements 文件）"
+    ldid -S "$APP/$BIN_NAME"
+  fi
 else
   say "没有 ldid，跳过伪签（TrollStore 安装不受影响；要伪签执行 brew install ldid）"
 fi

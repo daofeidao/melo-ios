@@ -6,11 +6,15 @@ struct PlayerView: View {
     /// 进度（elapsed / buffered）单独观察：列表和播放器分开，避免每 0.5 秒整页重算
     @ObservedObject private var clockModel = PlayerEngine.shared.progressClock
     @EnvironmentObject private var library: Library
-    /// 收起播放页。两种宿主（fullScreenCover / Mac 的 overlay）都用同一个绑定，
-    /// 所以不要用 @Environment(\.dismiss) —— overlay 模式下它什么都不会做。
+    /// 收起播放页。现在 iOS 与 Mac 统一走 overlay（叠在 TabView 上），
+    /// 不要用 @Environment(\.dismiss) —— overlay 模式下它什么都不会做。
     private func close() {
         player.opensFullPlayer = false
     }
+
+    /// 播放页入场/退场：overlay 方案没有系统 fullScreenCover 转场，
+    /// 用 offset 从屏幕底部滑入/滑出补上，和 Apple Music 一致。
+    @State private var appeared = false
 
     @State private var artwork: UIImage?
     /// CPU 预模糊的封面小图，做播放页背景（Mac 上避免 GPU 大半径模糊崩溃）
@@ -67,6 +71,8 @@ struct PlayerView: View {
 
     var body: some View {
         ZStack {
+            // 播放页打开时是全屏不透明卡片；下滑过程中整张卡片跟手下移，
+            // 底下实时透出 RootView（现在是 overlay 叠在 TabView 上，不再有黑底）。
             background
             GeometryReader { proxy in
                 let artSide = min(proxy.size.width - 56, proxy.size.height * 0.44, 430)
@@ -146,16 +152,22 @@ struct PlayerView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .preferredColorScheme(.dark)
-        // 整页位移交给 GPU 合成：不把子层（模糊底图、歌词、进度条）逐帧重绘，
-        // 否则拖动时每一帧都要重新合成整张播放页，手感就是发涩、不跟手。
-        .compositingGroup()
-        .offset(y: offset)
+        // 播放页卡片 transform：下滑时整张卡片跟手下移 + 轻微缩放 + 顶部圆角，
+        // 和 Apple Music 一致 —— 播放页像一张卡片，滑下去时底下页面实时透出。
+        // 入场：appeared 为 false 时从屏幕底滑入（overlay 没有系统转场）。
+        // 注意不要用 compositingGroup：它会把整页合成一张位图逐帧重绘，
+        // 拖动时每一帧都重新合成整张播放页（模糊底图/歌词/进度条），手感发涩不跟手。
+        .offset(y: appeared ? max(0, offset) : Self.dismissOffset)
+        .scaleEffect(1.0 - min(0.12, max(0, offset) / 3200.0))
+        .clipShape(
+            RoundedRectangle(cornerRadius: appeared ? min(20, max(0, offset) / 30.0) : 20, style: .continuous)
+        )
         // Mac 上要能用键盘控制：空格 播放/暂停、左右方向键 切歌。
         // 用零尺寸不可见按钮承载 keyboardShortcut —— Catalyst 会把它转成
         // 系统的 UIKeyCommand；只在播放页挂，不会抢搜索框里的空格。
         .overlay(keyboardShortcuts, alignment: .topLeading)
         .gesture(
-            DragGesture(minimumDistance: 8)
+            DragGesture(minimumDistance: 8, coordinateSpace: .global)
                 .onChanged { value in
                     // 浮层打开、或浮层刚通过下滑关闭时，不接管下滑
                     guard activeSheet == nil, Date() >= swipeGuardUntil else { return }
@@ -174,23 +186,33 @@ struct PlayerView: View {
                     // 快速下滑（甩）也算关闭：用预测位移判断，短促一甩就够
                     let predicted = value.predictedEndTranslation.height
                     if value.translation.height > 140 || predicted > 280 {
-                        // 衔接：先顺着手指方向滑出屏幕，再真正关闭。
-                        // 直接 close() 会让播放页原地位移一段后瞬间消失，看着很突兀。
-                        let screenHeight = UIScreen.main.bounds.height
-                        withAnimation(.easeIn(duration: 0.18)) {
-                            offset = max(screenHeight, value.translation.height + 240)
+                        // 跟手滑出：顺着手指方向滑出屏幕，同时底下页面实时透出，
+                        // 到底后 close() 瞬时移除（overlay 无二次 dismiss 转场）。
+                        // 之前 fullScreenCover 方案下这里「滑到底再 close()」会触发
+                        // 系统 dismiss 转场再滑一次，叠加成两个相同的下拉动画。
+                        withAnimation(.easeIn(duration: 0.22)) {
+                            offset = Self.dismissOffset
                         }
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
                             close()
                             offset = 0
+                            appeared = false
                         }
                     } else {
-                        withAnimation(.spring(response: 0.3, dampingFraction: 0.9)) {
+                        withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
                             offset = 0
                         }
                     }
                 }
         )
+        .onAppear {
+            // 入场：从底部滑入（overlay 没有 fullScreenCover 的系统转场）
+            offset = 0
+            appeared = false
+            withAnimation(.easeOut(duration: 0.3)) {
+                appeared = true
+            }
+        }
         #if targetEnvironment(macCatalyst)
         // Mac 不用系统 .sheet：Catalyst 的 sheet 是独立 presentation，会把主窗口变成
         // 非活跃态（左上角红绿灯变灰），且卡片外的点击传不进来，点界外关不掉。
@@ -666,9 +688,16 @@ struct PlayerView: View {
 
                 Spacer()
 
-                // 右下角：收起播放页。
+                // 右下角：收起播放页。同样走「滑出」动画，不瞬关。
                 Button {
-                    close()
+                    withAnimation(.easeIn(duration: 0.22)) {
+                        offset = Self.dismissOffset
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+                        close()
+                        offset = 0
+                        appeared = false
+                    }
                 } label: {
                     Image(systemName: "chevron.down")
                         .font(.system(size: 18, weight: .medium))
@@ -684,6 +713,10 @@ struct PlayerView: View {
     }
 
     // MARK: - Helpers
+
+    /// 播放页滑出屏幕的位移：一个足够大的值，任何设备/窗口都够用。
+    /// 不读 UIScreen.main.bounds.height —— Catalyst 上它可能返回 0，导致滑不动。
+    private static let dismissOffset: CGFloat = 2000
 
     private func loadArtwork() async {
         guard let urlString = player.currentTrack?.artwork, let url = URL(string: urlString) else {
