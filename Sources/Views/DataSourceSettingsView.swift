@@ -93,9 +93,14 @@ struct DataSourceSettingsView: View {
                         Image(systemName: "person.crop.circle.badge.plus")
                             .foregroundColor(Theme.accent)
                         Text("编辑艺人绑定")
+                            .foregroundColor(Theme.accent)
                     }
                     .font(.system(size: 15))
                 }
+                // 整页常驻编辑态（为了音乐源区能拖动排序）会让 List 里的 Button
+                // 默认不响应点击 —— 必须显式用 plain 样式绕过编辑态的点击拦截，
+                // 否则「编辑艺人绑定」永远点不开。
+                .buttonStyle(.plain)
             } header: {
                 Text("来源绑定")
             } footer: {
@@ -310,11 +315,18 @@ struct DataSourceSettingsView: View {
     }
 }
 
-/// 艺人绑定编辑：增删「某艺人 → 唯一源」规则。源目前固定歌曲宝（用户的主要场景），
-/// 界面上展示为可选项以便将来扩展，值只用 gequbao。
+/// 艺人绑定编辑：增删「某艺人 → 唯一源」规则。源可选（默认歌曲宝）。
 struct ArtistBindingEditView: View {
     @State private var newArtist = ""
+    @State private var newSource = "gequbao"
     private var bindings: [String: String] { SourceRouting.artistBindings }
+
+    /// 可绑定到的源：内置源 + 自定义源，供下拉选择
+    private var selectableSources: [(id: String, name: String)] {
+        let built = SourcePrefs.shared.builtIn.map { ($0.id, $0.name) }
+        let custom = SourcePrefs.shared.customSources.map { ($0.id, $0.name) }
+        return built + custom
+    }
 
     var body: some View {
         List {
@@ -335,18 +347,24 @@ struct ArtistBindingEditView: View {
             } header: {
                 Text("固定艺人")
             } footer: {
-                Text("这些歌手的歌固定用指定音源。在下面输入名字即可添加。")
+                Text("这些歌手的歌固定用指定音源，播放失败也不会自动换成别的源。")
             }
 
             Section {
-                HStack {
-                    TextField("艺人名", text: $newArtist)
-                    Button("添加") {
-                        SourceRouting.addArtist(newArtist)
-                        newArtist = ""
+                TextField("艺人名", text: $newArtist)
+                    .autocapitalization(.none)
+                Picker("使用音源", selection: $newSource) {
+                    ForEach(selectableSources, id: \.id) { source in
+                        Text(source.name).tag(source.id)
                     }
-                    .disabled(newArtist.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
+                Button("添加") {
+                    SourceRouting.addArtist(newArtist, source: newSource)
+                    newArtist = ""
+                }
+                .disabled(newArtist.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            } footer: {
+                Text("例如「周杰伦」固定使用歌曲宝。艺人名支持简繁自动归一。")
             }
         }
         .listStyle(InsetGroupedListStyle())

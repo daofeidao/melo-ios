@@ -74,6 +74,12 @@ struct SearchView: View {
                 guard let preset = SmokeTest.searchQuery, query.isEmpty else { return }
                 query = preset
             }
+            // 快捷指令「搜索」：填关键词并立刻搜
+            .onReceive(MeloRouter.shared.$pendingSearch.compactMap { $0 }) { q in
+                Diagnostics.mark("intent -> search \(q)")
+                query = q
+                Task { await performSearch(q) }
+            }
         }
         .navigationViewStyle(StackNavigationViewStyle())
         .id(coordinator.resetToken)

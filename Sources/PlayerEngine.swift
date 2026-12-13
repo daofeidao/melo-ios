@@ -64,6 +64,12 @@ final class PlayerEngine: ObservableObject {
     /// 播放页上的浮层（播放源 / 待播清单）是否打开——Mac 全局双指手势据此决定
     /// 「下滑」是关浮层还是关播放页。
     @Published var sheetOpen = false
+    /// A 方案（系统 sheet）下，sheet 顶边被系统留出的那段空白高度（pt）。
+    ///
+    /// 来源：`.large()` detent 只占「完全展开框架」的比例（约屏幕 90%），顶部天然留 ~10%。
+    /// SheetDetentBridge 把 sheet 本体拉到贴顶后，用这里记录「拉之前顶部空了多少」，
+    /// 播放页据此给内容补等量顶部内边距 —— 背景向上延长、封面位置不变。
+    @Published var sheetTopExtra: CGFloat = 0
 
     private let player = AVPlayer()
     /// 目标曲目的时长（来自列表元数据）。用来识别音源返回的「试听提示音」：
@@ -338,7 +344,10 @@ final class PlayerEngine: ObservableObject {
 
     // MARK: - Public controls
 
-    func play(tracks: [Track], startAt startIndex: Int) {
+    /// - Parameter openPlayer: 是否顺带推出全屏播放页。
+    ///   启动自动播放这类「用户没主动点歌」的场景传 false：
+    ///   一上来就渲染播放页（模糊大图 + 封面）会明显拖慢启动，也没必要。
+    func play(tracks: [Track], startAt startIndex: Int, openPlayer: Bool = true) {
         guard !tracks.isEmpty else { return }
         var list = tracks
         var start = min(max(0, startIndex), tracks.count - 1)
@@ -355,7 +364,7 @@ final class PlayerEngine: ObservableObject {
         // 以前无条件 loadCurrent，用户以为只是打开播放页，结果歌被重启了（三端同样的 bug）。
         if let now = currentTrack, now.id == list[start].id, player.currentItem != nil {
             if !isPlaying { resume() }
-            if !SmokeTest.suppressesAutoPlayer { opensFullPlayer = true }
+            if openPlayer && !SmokeTest.suppressesAutoPlayer { opensFullPlayer = true }
             return
         }
         // 从列表主动点播：回到自动选源，不沿用上一首的手动锁定
@@ -365,7 +374,7 @@ final class PlayerEngine: ObservableObject {
         loadCurrent(autoPlay: true)
         // 用户点了歌就直接给播放页，不要让他再点一次迷你播放器
         // 用户主动点歌是显式操作，总是弹播放页（SafeMode 只降级自动行为）
-        if !SmokeTest.suppressesAutoPlayer { opensFullPlayer = true }
+        if openPlayer && !SmokeTest.suppressesAutoPlayer { opensFullPlayer = true }
     }
 
     /// 音乐源里关掉 YouTube 时调用：正在播的 YouTube 曲目立刻停下，队列里的也一并剔除。
@@ -521,16 +530,17 @@ final class PlayerEngine: ObservableObject {
         retryBudget = 1
         errorText = nil
         alternatives = []
-        // 切源必须重新解析：StreamCache（直链）和 AudioCache（音频文件）两层都要作废，
-        // 否则点完还是放上一首来源留下的那份文件，怎么切都像没反应。
+        // 切源必须重新解析：StreamCache（直链）要作废，否则点完还是放上一首来源留下的直链。
+        // 但**不删音频文件** —— 用户只是想换一条能播的流，删掉已下载的文件等于下次白下一遍。
+        // 本次播放用 bypassAudioCache 跳过本地文件；切回「自动」时它还在，可以继续复用。
         if let track = currentTrack {
             StreamCache.shared.remove(forKey: cacheKey(for: track))
-            AudioCache.shared.invalidate(for: track)
         }
-        loadCurrent(autoPlay: true, bypassStreamCache: true)
+        loadCurrent(autoPlay: true, bypassStreamCache: true, bypassAudioCache: true)
     }
 
-    /// 换了音质：两层缓存都按新档位重新取
+    /// 换了音质：两层缓存都按新档位重新取。
+    /// 这是用户显式要求换档，旧文件删掉是合理的；否则 store 会认为「已有缓存」而跳过下载。
     func reloadForQuality() {
         retryBudget = 1
         errorText = nil
@@ -538,7 +548,7 @@ final class PlayerEngine: ObservableObject {
             StreamCache.shared.remove(forKey: cacheKey(for: track))
             AudioCache.shared.invalidate(for: track)
         }
-        loadCurrent(autoPlay: true, bypassStreamCache: true)
+        loadCurrent(autoPlay: true, bypassStreamCache: true, bypassAudioCache: true)
     }
 
     /// 用户在「切换音源」里选了某个同名版本：直接单曲播放
@@ -580,6 +590,11 @@ final class PlayerEngine: ObservableObject {
                 let message = item.error?.localizedDescription ?? L("Unknown error")
                 self.errorText = String(format: L("Playback failed: %@"), message)
                 self.isLoading = false
+                // 播的是本地缓存文件却失败：多半是文件截断/损坏。删掉它，
+                // 否则这首每次进来都命中"坏文件"、每次都播不出。
+                if let url = self.currentStream?.url, url.isFileURL {
+                    AudioCache.shared.noteBroken(fileName: url.lastPathComponent)
+                }
                 // 先把错误留在界面上，再静默重解析一次；重试也失败就直接停住，
                 // 不要像以前那样"转圈一整轮再报错"
                 // 记下来：下次解析跳过这条直链，直接按歌名去国内源找同一首
@@ -615,22 +630,23 @@ final class PlayerEngine: ObservableObject {
 
     // MARK: - Loading
 
-    func loadCurrent(autoPlay: Bool, bypassStreamCache: Bool = false) {
-        load(autoPlay: autoPlay, resetBudget: true, bypassStreamCache: bypassStreamCache)
+    func loadCurrent(autoPlay: Bool, bypassStreamCache: Bool = false, bypassAudioCache: Bool = false) {
+        load(autoPlay: autoPlay, resetBudget: true,
+             bypassStreamCache: bypassStreamCache, bypassAudioCache: bypassAudioCache)
     }
 
     // MARK: - 手动缓存到本地
 
     /// 播放页要显示「已缓存」。只看索引，不做失效判断 —— cachedURL 有副作用、也重。
     func isCached(_ track: Track) -> Bool {
-        AudioCache.shared.hasEntry(for: track.id)
+        AudioCache.shared.hasEntry(for: track)
     }
 
     /// 手动下这一首：正在播就直接用现成的直链，还没解析就先解析一条再下。
     /// 和「自动缓存」的区别只在触发方式：都是走严格匹配过的那条流，不会存错版本。
     func cacheCurrent() {
         guard let track = currentTrack else { return }
-        if AudioCache.shared.hasEntry(for: track.id) {
+        if AudioCache.shared.hasEntry(for: track) {
             flashCacheMessage(L("Already saved on this device"))
             return
         }
@@ -725,7 +741,8 @@ final class PlayerEngine: ObservableObject {
         track.id + "|" + quality().rawValue
     }
 
-    private func load(autoPlay: Bool, resetBudget: Bool, keepError: Bool = false, bypassStreamCache: Bool = false) {
+    private func load(autoPlay: Bool, resetBudget: Bool, keepError: Bool = false,
+                      bypassStreamCache: Bool = false, bypassAudioCache: Bool = false) {
         if resetBudget { retryBudget = 1 }
         guard let track = currentTrack else { return }
 
@@ -759,6 +776,24 @@ final class PlayerEngine: ObservableObject {
         let quality = self.quality()
         let key = cacheKey(for: track)
 
+        // ── 第一顺位：本地音频文件 ──────────────────────────────────────────
+        // 这里以前先查 StreamCache（直链），命中就直接走网络。后果是：这首歌
+        // 明明已经完整下载在本地，只要 6 小时内点过，就还是从 CDN 拉一遍 ——
+        // 用户看到的就是「缓存没用、每次都在重新缓存」。
+        // 本地文件必须排在所有网络路径之前：命中就 0 网络、0 流量。
+        if !bypassAudioCache,
+           let cached = AudioCache.shared.cachedURL(for: track, quality: quality) {
+            let localStream = AudioStream(url: cached, itag: -1, bitrate: 0, mime: "audio/mpeg")
+            activeSource = "cache"
+            Diagnostics.mark("cache hit 《\(track.title)》 -> \(cached.lastPathComponent)")
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self, self.loadToken == token else { return }
+                self.start(stream: localStream, autoPlay: autoPlay, token: token,
+                           cacheable: false, cacheSource: "cache")
+            }
+            return
+        }
+
         // 命中缓存（内存或上次落盘）就直接起播，0 网络等待。
         // 但手动切源 / 换音质时必须跳过：StreamCache 的键是 track.id|quality，
         // 它记的是"上次解析出来的那条直链"，照它播就等于把用户的选择吞掉
@@ -782,7 +817,8 @@ final class PlayerEngine: ObservableObject {
                 let stream = try await AudioSource.resolve(
                     track: track,
                     quality: quality,
-                    pinnedSource: preferredSource
+                    pinnedSource: preferredSource,
+                    ignoreCache: bypassAudioCache
                 )
                 let resolvedFrom = AudioSource.lastResolvedSource
                 let trusted = AudioSource.lastResolveTrusted
@@ -983,23 +1019,18 @@ final class PlayerEngine: ObservableObject {
         // 按歌名在第三方站搜出来的版本一律不落盘：错配一次，那份文件就会
         // 永久顶着这首歌，之后切源、关音源都绕不过去。
         if cacheable, let source = cacheSource, source != "local", source != "cache" {
-            // 下载缓存必须排在「快速出声」后面。
-            // googlevideo 同一条签名直链实测只允许约 1 路并发（4 路里 3 路会挂住），
-            // 起播瞬间再开一条下载，等于自己跟自己抢带宽，点歌到出声会多十几秒。
-            // 所以推迟到播放稳定之后再做；期间切歌（loadToken 变了）就直接作废。
-            // 延迟可用 melo.cache.delaySeconds 调整，设 0 表示立即下载（旧行为）。
-            let delay = UserDefaults.standard.object(forKey: "melo.cache.delaySeconds") as? Double ?? 30
-            let scheduledToken = token
+            // 下载必须排在「快速出声」之后，否则起播瞬间两条连接抢带宽。
+            // 但以前这里等 30 秒、并且切歌就取消 —— 用户听不到 30 秒就切下一首，
+            // 这份下载直接作废，语料库里等于一首都没存下来，表现就是「每次都在重下」。
+            // 现在只让 3 秒（起播已稳定），并且不再因切歌取消：音频按曲目存，跟当前在放哪首无关。
+            let configured = UserDefaults.standard.object(forKey: "melo.cache.delaySeconds") as? Double
+            let delay = configured ?? 3
             let cacheURL = stream.url
             let cacheMime = stream.mime
             let cacheUA = stream.userAgent ?? StreamResolver.clientUserAgent
             let cacheQuality = quality()
             Diagnostics.mark("cache: 下载排期 +\(Int(delay))s（让位给起播）")
-            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-                guard let self, self.loadToken == scheduledToken else {
-                    Diagnostics.mark("cache: 已切歌，跳过下载")
-                    return
-                }
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
                 AudioCache.shared.store(
                     from: cacheURL,
                     for: track,

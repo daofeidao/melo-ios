@@ -5,6 +5,7 @@ import UIKit
 /// 之前这些散落在「设置 → 网络」，按用户要求集中到「关于 → 高级诊断」。
 struct AdvancedDiagnosticsView: View {
     @ObservedObject private var model = DiagnosticsModel.shared
+    @ObservedObject private var audioCache = AudioCache.shared
     @State private var trace: String = Diagnostics.tail(40)
     @State private var nowPlayingOn: Bool = NowPlayingBridge.isEnabled
     @State private var autoOpenPlayer: Bool = SafeMode.autoOpenPlayer
@@ -17,6 +18,17 @@ struct AdvancedDiagnosticsView: View {
 
     var body: some View {
         List {
+            Section {
+                Text(audioCache.diagnostics())
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundColor(Theme.secondaryLabel)
+                    .textSelection(.enabled)
+            } header: {
+                Text("音频缓存")
+            } footer: {
+                Text("「命中本地文件」表示这次播放没联网。如果这里显示未命中，但本地音乐里明明有这首歌，把这一行发过来。")
+            }
+
             Section {
                 Text(Diagnostics.logPath)
                     .font(.system(size: 11, design: .monospaced))

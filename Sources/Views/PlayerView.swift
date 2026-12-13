@@ -2,6 +2,10 @@ import SwiftUI
 import UIKit
 
 struct PlayerView: View {
+    /// A 方案（sheet）下为 true：此时禁用自定义下滑手势，让系统原生可交互 dismiss 接管；
+    /// B 方案（overlay）下为 false：用自定义 DragGesture 做卡片下滑。
+    var sheetMode: Bool = false
+
     @EnvironmentObject private var player: PlayerEngine
     /// 进度（elapsed / buffered）单独观察：列表和播放器分开，避免每 0.5 秒整页重算
     @ObservedObject private var clockModel = PlayerEngine.shared.progressClock
@@ -22,6 +26,10 @@ struct PlayerView: View {
     /// 封面主色：给模糊背景打底，让整体色调跟专辑封面一致（磨砂半透的关键）
     @State private var dominantColor: Color = Color(hex: 0x2A2A2E)
     @State private var offset: CGFloat = 0
+    /// 左边缘右滑关闭时的水平位移（跟手）
+    @State private var horizontalOffset: CGFloat = 0
+    /// 左边缘右滑关闭开关（设置里手动开启，默认关）
+    @AppStorage("melo.swipeBackClose") private var swipeBackClose = false
     /// iOS 15 上同一视图叠两个 .sheet 会互相顶掉，统一用一个 enum 驱动
     @State private var activeSheet: PlayerSheet?
     /// 浮层里下滑关闭时会和播放页的「下滑收起」同时识别，用短时间窗屏蔽后者
@@ -36,7 +44,7 @@ struct PlayerView: View {
     /// 缓存下载进度（正在下的那首才有值）
     @ObservedObject private var audioCache = AudioCache.shared
 
-    private enum PlayerSheet: String, Identifiable {
+    enum PlayerSheet: String, Identifiable {
         /// 播放历史 + 待播清单，同一个浮层里分段切换
         case library
         /// 音源与音质
@@ -75,15 +83,24 @@ struct PlayerView: View {
             // 底下实时透出 RootView（现在是 overlay 叠在 TabView 上，不再有黑底）。
             background
             GeometryReader { proxy in
-                let artSide = min(proxy.size.width - 56, proxy.size.height * 0.44, 430)
+                // A 方案下 sheet 被拉到贴顶，容器比「系统原本的 .large 高度」高了
+                // player.sheetTopExtra。内容必须按原高度排，否则封面会跟着顶边上移。
+                let usableHeight = max(1, proxy.size.height - (sheetMode ? player.sheetTopExtra : 0))
+                let artSide = min(proxy.size.width - 56, usableHeight * 0.44, 430)
 
                 VStack(spacing: 0) {
-                    Capsule()
-                        .fill(Color.white.opacity(0.32))
-                        .frame(width: 36, height: 5)
-                        .padding(.top, 10)
+                    // 顶部横条只在 B 方案（overlay 卡片）显示，当视觉把手用。
+                    // A 方案（sheet）下系统已经用 prefersGrabberVisible=false 去掉了
+                    // grabber，这里再画一个就多出一条 + 上下留白，正是「顶部空白」的来源。
+                    // Apple Music 播放页顶部没有横条，内容从状态栏区域直接开始。
+                    if !sheetMode {
+                        Capsule()
+                            .fill(Color.white.opacity(0.32))
+                            .frame(width: 36, height: 5)
+                            .padding(.top, 10)
 
-                    Spacer(minLength: 12)
+                        Spacer(minLength: 12)
+                    }
 
                     if showLyrics {
                         lyricsView(side: artSide)
@@ -148,7 +165,15 @@ struct PlayerView: View {
                     }
                 }
                 .frame(maxWidth: .infinity)
+                // 关键：把内容推回「系统原本 sheet 高度」下的位置。
+                // 顶部多出来的这一段（sheet 被拉满的部分）留给背景，视觉上是背景向上
+                // 延长，封面/标题/控制区全部保持原位置不动。
+                .padding(.top, sheetMode ? player.sheetTopExtra : 0)
             }
+            // A 方案（sheet）下内容要贴顶：sheet 默认会给内容套一层顶部安全区，
+            // 导致封面/标题整体下移，顶部露出一条「背景铺满但内容空白」的带子。
+            // 这里显式忽略顶部安全区，让 VStack 从状态栏区域直接开始（Apple Music 同款）。
+            .ignoresSafeArea(edges: sheetMode ? .top : [])
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .preferredColorScheme(.dark)
@@ -157,39 +182,54 @@ struct PlayerView: View {
         // 入场：appeared 为 false 时从屏幕底滑入（overlay 没有系统转场）。
         // 注意不要用 compositingGroup：它会把整页合成一张位图逐帧重绘，
         // 拖动时每一帧都重新合成整张播放页（模糊底图/歌词/进度条），手感发涩不跟手。
-        .offset(y: appeared ? max(0, offset) : Self.dismissOffset)
+        //
+        // 水平方向：左边缘右滑关闭时的跟手位移，同时轻微降低不透明度，
+        // 让底下页面像系统返回手势那样"透出来"。
+        .offset(x: horizontalOffset,
+                y: (appeared ? max(0, offset) : Self.dismissOffset))
+        .opacity(appeared ? (horizontalOffset > 0
+                             ? max(0.55, 1 - horizontalOffset / 600)
+                             : 1) : 1)
         .scaleEffect(1.0 - min(0.12, max(0, offset) / 3200.0))
         .clipShape(
-            RoundedRectangle(cornerRadius: appeared ? min(20, max(0, offset) / 30.0) : 20, style: .continuous)
+            RoundedRectangle(
+                cornerRadius: appeared ? min(20, max(0, offset) / 30.0) : 20,
+                style: .continuous
+            )
         )
         // Mac 上要能用键盘控制：空格 播放/暂停、左右方向键 切歌。
         // 用零尺寸不可见按钮承载 keyboardShortcut —— Catalyst 会把它转成
         // 系统的 UIKeyCommand；只在播放页挂，不会抢搜索框里的空格。
         .overlay(keyboardShortcuts, alignment: .topLeading)
+        // A 方案（sheet）下：不挂自定义下滑手势，交给系统原生可交互 dismiss。
+        // 竖向手势：只负责下滑关闭（跟手下移 + 卡片缩放/圆角）。
+        // 横向「左缘右滑关闭」交给 UIKit 的 UIScreenEdgePanGestureRecognizer（见 EdgeSwipeBack）——
+        // SwiftUI 手势要和页面里大量 Button/滚动竞争，容易被吞掉，滑了没反应。
+        // 这里只处理「更竖」的方向，横向一律不接管，避免和边缘手势重复。
         .gesture(
-            DragGesture(minimumDistance: 8, coordinateSpace: .global)
+            DragGesture(minimumDistance: 6, coordinateSpace: .global)
                 .onChanged { value in
-                    // 浮层打开、或浮层刚通过下滑关闭时，不接管下滑
+                    // 开了「左边缘右滑关闭」就不再接管下滑：两种关闭方式互斥，
+                    // 避免一个手势同时触发两套关闭逻辑（也避免误滑把页面拉走）。
+                    guard !swipeBackClose else { return }
                     guard activeSheet == nil, Date() >= swipeGuardUntil else { return }
-                    guard value.translation.height > 0 else { return }
-                    // 拖动过程必须「无动画」：交给 SwiftUI 的隐式动画会把每一帧都插值，
-                    // 手感就是拖不动、发黏。这里显式用空事务，位移和手指 1:1。
+                    let dx = value.translation.width
+                    let dy = value.translation.height
+                    // 横向占优时直接让位给边缘手势
+                    guard dy > 0, abs(dy) >= abs(dx) else { return }
                     var t = Transaction()
                     t.animation = nil
                     t.disablesAnimations = true
-                    withTransaction(t) {
-                        offset = value.translation.height
-                    }
+                    withTransaction(t) { offset = dy }
                 }
                 .onEnded { value in
+                    guard !swipeBackClose else { return }
                     guard activeSheet == nil, Date() >= swipeGuardUntil else { return }
-                    // 快速下滑（甩）也算关闭：用预测位移判断，短促一甩就够
-                    let predicted = value.predictedEndTranslation.height
-                    if value.translation.height > 140 || predicted > 280 {
-                        // 跟手滑出：顺着手指方向滑出屏幕，同时底下页面实时透出，
-                        // 到底后 close() 瞬时移除（overlay 无二次 dismiss 转场）。
-                        // 之前 fullScreenCover 方案下这里「滑到底再 close()」会触发
-                        // 系统 dismiss 转场再滑一次，叠加成两个相同的下拉动画。
+                    let dx = value.translation.width
+                    let dy = value.translation.height
+                    guard dy > 0, abs(dy) >= abs(dx) else { return }
+                    // 下滑关闭：位移或预测位移过阈值就走，否则弹簧回弹
+                    if dy > 140 || value.predictedEndTranslation.height > 280 {
                         withAnimation(.easeIn(duration: 0.22)) {
                             offset = Self.dismissOffset
                         }
@@ -199,18 +239,55 @@ struct PlayerView: View {
                             appeared = false
                         }
                     } else {
-                        withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+                        // 回弹曲线贴近系统 sheet：稍慢一点的 spring、几乎不震荡
+                        withAnimation(.spring(response: 0.36, dampingFraction: 0.92)) {
                             offset = 0
                         }
                     }
                 }
         )
+        // 左缘右滑关闭：UIKit 窗口级边缘手势（和系统返回手势同源，识别最可靠）。
+        .background(
+            EdgeSwipeBack(enabled: swipeBackClose) { dx in
+                guard activeSheet == nil, Date() >= swipeGuardUntil else { return }
+                var t = Transaction()
+                t.animation = nil
+                t.disablesAnimations = true
+                withTransaction(t) { horizontalOffset = dx }
+            } onEnded: { dx, predicted in
+                guard activeSheet == nil, Date() >= swipeGuardUntil else { return }
+                let width = UIScreen.main.bounds.width
+                if dx > width / 3 || predicted > width * 0.6 {
+                    // 过关：顺着方向滑出屏幕，同时透明度降到最低让底层透出
+                    withAnimation(.easeOut(duration: 0.24)) {
+                        horizontalOffset = width
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) {
+                        close()
+                        horizontalOffset = 0
+                        appeared = false
+                    }
+                } else {
+                    // 回弹：曲线贴近系统返回手势（略带回弹、不震荡）
+                    withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) {
+                        horizontalOffset = 0
+                    }
+                }
+            }
+        )
         .onAppear {
-            // 入场：从底部滑入（overlay 没有 fullScreenCover 的系统转场）
-            offset = 0
-            appeared = false
-            withAnimation(.easeOut(duration: 0.3)) {
+            // 入场动画：仅 B 方案（overlay）需要 —— overlay 没有 fullScreenCover 的系统转场。
+            // A 方案（sheet）下系统自带从底部滑入的转场，不要再自己加 offset 动画。
+            if !sheetMode {
+                offset = 0
+                appeared = false
+                // 入场用 spring：和系统 sheet 从底部弹起的曲线一致，比 easeOut 自然
+                withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
+                    appeared = true
+                }
+            } else {
                 appeared = true
+                offset = 0
             }
         }
         #if targetEnvironment(macCatalyst)
@@ -244,6 +321,13 @@ struct PlayerView: View {
             }
         }
         #else
+        // iOS 内部浮层（音源/清单）：统一走系统 sheet，和 4.4.5 一致。
+        //
+        // 之前这里被拆成了「A 方案 → 自绘 overlay / B 方案 → 系统 sheet」两支，
+        // 结果 A 方案下自绘 overlay 根本没有下拉关闭（只写了点遮罩关闭），
+        // 造成「开了系统动画后清单/音源拖不下去」。系统 sheet 自带下拉，
+        // 播放页本身是 sheet 时在其上再叠一层也没有问题（4.4.5 已验证），
+        // 所以这里不再按方案分支。
         .sheet(item: $activeSheet) { sheet in
             sheetContent(sheet)
         }
@@ -258,6 +342,9 @@ struct PlayerView: View {
         }
         .onChange(of: activeSheet) { newValue in
             player.sheetOpen = (newValue != nil)
+            // 通知 SheetDetentBridge：内部浮层开/关时临时禁用/恢复系统 sheet 的
+            // 可交互 dismiss，避免下拉清单穿透到播放页把它一起关掉。
+            NotificationCenter.default.post(name: .meloInnerSheetToggle, object: (newValue != nil))
         }
         .onReceive(NotificationCenter.default.publisher(for: .meloOpenPlayerSource)) { _ in
             // Mac 两指上滑（鼠标在中/右区域）打开「播放源」面板
@@ -518,7 +605,7 @@ struct PlayerView: View {
     @ViewBuilder
     private func cacheButton(_ track: Track) -> some View {
         let cached = player.isCached(track)
-        let progress = audioCache.progress[track.id]
+        let progress = audioCache.progress(for: track)
 
         ZStack {
             if let progress, !cached {
@@ -659,27 +746,12 @@ struct PlayerView: View {
     private var bottomBar: some View {
         VStack(spacing: 8) {
             HStack(spacing: 0) {
-                // 左下角：播放历史入口。感应区从 44×32 扩到 72×56，
-                // 图标居中不动——大屏（iPad/Mac）鼠标不用精准点中小图标。
-                Button {
-                    activeSheet = .library
-                } label: {
-                    Image(systemName: "clock.arrow.circlepath")
-                        .font(.system(size: 17))
-                        .foregroundColor(.white.opacity(0.85))
-                        .frame(width: 72, height: 56)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(PlainButtonStyle())
-
-                Spacer()
-
-                // 中间：音源切换。手动锁定音源时变红。
+                // 左下角：音源 + 音质。和安卓一致：时钟图标 = 音乐源。
                 Button {
                     activeSheet = .sources
                 } label: {
-                    Image(systemName: "list.bullet")
-                        .font(.system(size: 18))
+                    Image(systemName: "clock")
+                        .font(.system(size: 17))
                         .foregroundColor(player.preferredSource == nil ? .white.opacity(0.85) : Theme.accent)
                         .frame(width: 72, height: 56)
                         .contentShape(Rectangle())
@@ -688,19 +760,13 @@ struct PlayerView: View {
 
                 Spacer()
 
-                // 右下角：收起播放页。同样走「滑出」动画，不瞬关。
+                // 右下角：播放历史 / 待播清单。和安卓一致：三条横线 = 播放列表。
+                // 收起播放页不再单独放按钮，统一用下拉手势（以及系统 sheet 自带的下拉）。
                 Button {
-                    withAnimation(.easeIn(duration: 0.22)) {
-                        offset = Self.dismissOffset
-                    }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
-                        close()
-                        offset = 0
-                        appeared = false
-                    }
+                    activeSheet = .library
                 } label: {
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 18, weight: .medium))
+                    Image(systemName: "line.3.horizontal")
+                        .font(.system(size: 18))
                         .foregroundColor(.white.opacity(0.85))
                         .frame(width: 72, height: 56)
                         .contentShape(Rectangle())

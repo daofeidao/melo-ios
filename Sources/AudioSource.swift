@@ -100,7 +100,8 @@ enum AudioSource {
     static func resolve(
         track: Track,
         quality: StreamResolver.Quality,
-        pinnedSource: String? = nil
+        pinnedSource: String? = nil,
+        ignoreCache: Bool = false
     ) async throws -> AudioStream {
         stateLock.lock()
         pendingAlternatives = []
@@ -120,6 +121,16 @@ enum AudioSource {
         // 用户锁定了音源就只走这一条，拿不到就明确失败，不偷偷换源。
         // 刻意放在本地文件 / 缓存之前——用户选了「酷我」就是要走网络，
         // 不能因为这首歌正好有本地缓存或本地文件就悄悄读本地。
+        // 缓存优先：本地已经有这首歌的文件，直接播，不联网、不解析。
+        //
+        // 以前这段排在「锁定音源」之后 —— 只要用户在某个时候手动选过音源（或开了指定源模式），
+        // 就永远跳过缓存、每次都重新下载，正是「点了歌还在重新下载缓存」的原因。
+        // 锁定的本意是「选哪个音源去拿流」，已经有现成文件时没必要再走一遍。
+        if !ignoreCache, let cached = AudioCache.shared.cachedURL(for: track, quality: quality) {
+            lastResolvedSource = "cache"
+            return AudioStream(url: cached, itag: -1, bitrate: 0, mime: "audio/mpeg")
+        }
+
         let effectivePinned = pinnedSource ?? (mode == .pinned ? ResolveModeStore.pinnedSource : nil)
         if let pinned = effectivePinned {
             if let stream = await pinnedStream(for: track, source: pinned, quality: quality) {
@@ -136,13 +147,6 @@ enum AudioSource {
             }
             lastResolvedSource = "local"
             return AudioStream(url: url, itag: -1, bitrate: 0, mime: "audio/mpeg")
-        }
-
-        // 音频本体已缓存：直接读本地文件，不联网、也不受直链过期影响。
-        // 命中前 AudioCache 会核对来源音源是否还开着、音质够不够、是不是老错误缓存。
-        if let cached = AudioCache.shared.cachedURL(for: track, quality: quality) {
-            lastResolvedSource = "cache"
-            return AudioStream(url: cached, itag: -1, bitrate: 0, mime: "audio/mpeg")
         }
 
         // YouTube 曲目（有 videoId）：单一解析，只走 YouTube，不去国内源匹配。

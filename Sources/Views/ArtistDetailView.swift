@@ -19,8 +19,11 @@ struct ArtistDetailView: View {
     @State private var loading = true
     @State private var errorText: String?
     @State private var bioExpanded = false
-    @State private var showAllAlbums = false
-    @State private var showAllTracks = false
+    /// 是否默认展开：由设置项「艺人页默认展开专辑与歌曲」决定。
+    /// 用 UserDefaults 直接读初值（@State 只在首次创建时求值），
+    /// 这样每个艺人页都按设置初始化，之后用户手动点「显示全部/收起」不会被设置覆盖。
+    @State private var showAllAlbums = UserDefaults.standard.bool(forKey: "melo.artistExpandAll")
+    @State private var showAllTracks = UserDefaults.standard.bool(forKey: "melo.artistExpandAll")
     /// 只拉一次：艺人页是用 NavigationLink 推出来的，从子页（专辑）pop 回来时
     /// 视图仍活着、@State 还在，但 .task 每次出现都会重跑 → 又拉一遍全部数据，
     /// 看着就像「返回很慢、重载了一遍」。用这个标记跳过重复加载。

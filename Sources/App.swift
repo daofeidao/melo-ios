@@ -92,8 +92,12 @@ enum MeloAppearance {
         // Mac Catalyst 上只设 tintColor 不管用：标签文字会用系统默认色，
         // 深色栏配浅色字、浅色栏配深色字，遇到「白底白字」就整排看不见了。
         // 所以这里把三种布局的**正常态/选中态文字与图标颜色**都写死。
-        tabAppearance.configureWithOpaqueBackground()
-        tabAppearance.backgroundColor = UIColor.systemGroupedBackground
+        // 磨砂玻璃：之前是 configureWithOpaqueBackground + 实色底，把 TabBar 变成了
+        // 一块不透明色块，底下列表滚过去完全透不出来。
+        // 现在改成透明底 + 系统超薄材质模糊，只留一点底色保证图标/文字可读。
+        tabAppearance.configureWithTransparentBackground()
+        tabAppearance.backgroundEffect = UIBlurEffect(style: .systemUltraThinMaterial)
+        tabAppearance.backgroundColor = UIColor.systemGroupedBackground.withAlphaComponent(0.18)
 
         let normalTitle: [NSAttributedString.Key: Any] = [
             .foregroundColor: UIColor.secondaryLabel,

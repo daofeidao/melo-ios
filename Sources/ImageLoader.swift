@@ -18,9 +18,16 @@ final class ImageLoader {
         config.requestCachePolicy = .returnCacheDataElseLoad
         self.session = URLSession(configuration: config)
 
-        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        let dir = base.appendingPathComponent("artwork", isDirectory: true)
+        // 放 Documents 而不是 Caches：Caches 会被系统在存储紧张时清掉，
+        // 清了之后离线播放就没有专辑图了（用户明确要求缓存音乐要带图）。
+        let base = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let dir = base.appendingPathComponent("ArtworkCache", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        // 封面是能重新下载的派生数据，没必要占 iCloud 备份配额
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        var mutableDir = dir
+        try? mutableDir.setResourceValues(values)
         self.diskDir = dir
     }
 
@@ -102,5 +109,13 @@ final class ImageLoader {
         guard data.count > 0, data.count < 2_000_000 else { return }
         let target = diskURL(url)
         diskQueue.async { try? data.write(to: target, options: .atomic) }
+    }
+
+    /// 预取封面到磁盘。缓存音频时顺手调一次，
+    /// 这样即使之后完全离线，播放这条缓存也有专辑图（用户明确要求）。
+    func prefetch(_ url: URL) {
+        Task(priority: .utility) { [weak self] in
+            _ = await self?.image(for: url, maxPixel: 600)
+        }
     }
 }

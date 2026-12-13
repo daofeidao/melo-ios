@@ -6,6 +6,9 @@ struct RootView: View {
     @State private var selection = 0
     @State private var showSettings = false
     @State private var showWebProbe = false
+    /// 快捷指令请求的专辑：用 sheet 呈现（旧式 NavigationView 栈没法从外部 push）
+    @State private var deepLinkCollection: MeloRouter.CollectionTarget?
+    @ObservedObject private var router = MeloRouter.shared
 
     /// 自定义 selection 绑定：拦截「重选已选中 tab」的事件。
     /// 系统默认不会为同值变化触发 onChange，但绑定 setter 仍会被调用，
@@ -35,11 +38,12 @@ struct RootView: View {
                 ListenNowView()
                     // 固定条，不悬浮：safeAreaInset 会让内容自己让位，不再盖住列表。
                     // 只挂在「现在就听」上，其他栏目不再出现。
+                    //
+                    // 布局要求（用户指定）：左右铺满、底部不留缝，直接和 TabBar 连成一体；
+                    // 上边缘位置/高度保持不变，只是下边缘向下延伸贴住导航栏。
                     .safeAreaInset(edge: .bottom, spacing: 0) {
                         if player.hasTrack {
                             MiniPlayerBar(showPlayer: $player.opensFullPlayer)
-                                .padding(.horizontal, 8)
-                                .padding(.bottom, 6)
                                 .transition(.move(edge: .bottom).combined(with: .opacity))
                         }
                     }
@@ -69,6 +73,41 @@ struct RootView: View {
             // 后台导入的进度条：导入改成后台任务后，这里是唯一的进度出口
             ImportBanner()
         }
+        // 快捷指令 / Siri：切 Tab、弹专辑
+        .onReceive(router.$requestedTab.compactMap { $0 }) { tab in
+            Diagnostics.mark("intent -> tab \(tab)")
+            selection = tab
+        }
+        .onReceive(router.$pendingCollection.compactMap { $0 }) { target in
+            Diagnostics.mark("intent -> album \(target.browseId)")
+            deepLinkCollection = target
+        }
+        // 全屏呈现而不是 sheet：sheet 是「卡片弹出」，这里是「打开一页」，
+        // 和 Apple Music 从深链进来看到的样子一致（带返回/关闭）。
+        .fullScreenCover(item: $deepLinkCollection) { target in
+            NavigationView {
+                CollectionView(browseId: target.browseId, fallbackTitle: target.title)
+                    .navigationTitle(target.title)
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .navigationBarLeading) {
+                            Button("关闭") { deepLinkCollection = nil }
+                        }
+                    }
+            }
+            .navigationViewStyle(StackNavigationViewStyle())
+        }
+        // 冷启动自动播放（只在本进程第一次进界面时触发一次）
+        .task {
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            StartupPlay.fireIfNeeded()
+        }
+        // melo:// 深链（其他 App / 快捷指令「打开 URL」/ 浏览器都能进来）
+        .onOpenURL { url in
+            Diagnostics.mark("openURL \(url.absoluteString)")
+            MeloRouter.shared.handle(url: url)
+        }
+
         // 兜底识别「再点一次当前 tab」：SwiftUI 的 selection 绑定在部分系统版本上
         // 重选同值不一定回调，这里直接在 UITabBar 上收一层点击，两条路都能回根页。
         .background(
@@ -78,23 +117,10 @@ struct RootView: View {
                 if index == 3 { SearchCoordinator.shared.popToRoot() }
             }
         )
-        // 播放页统一用 overlay 叠在 TabView 之上（iOS 与 Mac 一致）。
-        // 为什么不用 fullScreenCover：它是系统独立 VC，容器背景不可控（黑底），
-        // 播放页下滑时底下露出来的是黑，而不是底层列表页 —— 这就是「底层页面
-        // 上移呈现」一直做不出来的根因。改成 overlay 后，播放页就是 ZStack 顶层，
-        // 下滑时底下实时透出 TabView，跟 Apple Music 一样：播放页像卡片一样
-        // 跟手滑下去，底层页面自然上移到表层。
-        .overlay(
-            Group {
-                if player.opensFullPlayer {
-                    PlayerView()
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .ignoresSafeArea()
-                        .zIndex(999)
-                        .transition(.opacity)
-                }
-            }
-        )
+        // 播放页呈现：统一走 overlay（等价 Apple Music 的做法，详见 PlayerPresentationModifier）。
+        .modifier(PlayerPresentationModifier())
+        // 保留旧的 overlay 注释作记录：fullScreenCover 容器黑底、下滑露黑，
+        // 是「底层页面上移」一直做不出来的根因；overlay 能让底层透出但手势跟手度有天花板。
         .sheet(isPresented: $showSettings) {
             NavigationView {
                 SettingsView()

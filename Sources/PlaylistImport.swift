@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 // MARK: - 平台
 
@@ -122,6 +123,14 @@ enum PlaylistLink {
         }
 
         if text.contains("kugou.com") {
+            // 概念版/新版集合歌单：global_specialid=collection_... 是明文可用 ID，
+            // 走免登录全量接口（优先级最高，放在最前）
+            if let id = firstGroup(#"[?&]global_specialid=(collection_\d+_\d+_\d+_\d+)"#, in: raw) {
+                return (.kugou, id)
+            }
+            if let id = firstGroup(#"\b(collection_\d+_\d+_\d+_\d+)\b"#, in: raw) {
+                return (.kugou, id)
+            }
             if let id = firstGroup(#"/single/(\d+)"#, in: raw) { return (.kugou, id) }
             if let id = firstGroup(#"specialid=(\d+)"#, in: raw) { return (.kugou, id) }
             if let id = firstGroup(#"/plist/list/(\d+)"#, in: raw) { return (.kugou, id) }
@@ -180,6 +189,9 @@ enum PlaylistFetcher {
         case .qq:
             return try await fetchQQ(id: id)
         case .kugou:
+            if id.hasPrefix("collection_") {
+                return try await fetchKugouCollection(id: id)
+            }
             return isRank ? try await fetchKugouRank(id: id) : try await fetchKugou(id: id)
         case .kuwo:
             return try await fetchKuwo(id: id)
@@ -589,6 +601,118 @@ enum PlaylistFetcher {
         return RemotePlaylist(name: name, platform: .kugou, cover: cover, songs: songs)
     }
 
+    /// 酷狗概念版/新版集合歌单（global_specialid=collection_...），免登录全量抓取。
+    /// 普通版 gcid 链接的 specialid 被服务端清空且只回 10 首预览，无法免登录全量；
+    /// collection 这种明文 ID 走 pubsongscdn 全量接口。
+    private static func fetchKugouCollection(id: String) async throws -> RemotePlaylist {
+        let key = "NVPh5oo715z5DIWAeQlhMDsWXXQV4hwt"
+        let ua = "Mozilla/5.0 (iPhone; CPU iPhone OS 16_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.5 Mobile/15E148 Safari/604.1"
+        let headers = ["User-Agent": ua, "Referer": "https://activity.kugou.com/"]
+
+        func sign(_ params: [String: String]) -> String {
+            let pairs = params.keys.sorted().map { "\($0)=\(params[$0]!)" }.joined()
+            let raw = key + pairs + key
+            return Insecure.MD5.hash(data: Data(raw.utf8)).map { String(format: "%02x", $0) }.joined()
+        }
+
+        func now() -> String { String(Int64(Date().timeIntervalSince1970 * 1000)) }
+
+        var name = L("Playlist")
+        var cover: String?
+
+        // 1. 元数据
+        var infoParams: [String: String] = [
+            "srcappid": "2919", "clientver": "20000", "clienttime": now(),
+            "mid": now(), "uuid": now(), "dfid": "-",
+            "specialid": "0", "global_specialid": id, "sign": "h5"
+        ]
+        infoParams["signature"] = sign(infoParams)
+        if let info = try? await getJSON(
+            "https://mobiles.kugou.com/v5/special/info_v2",
+            headers: headers,
+            query: infoParams
+        ) {
+            let node = JS.dict(info["data"]) ?? info
+            if let value = JS.string(node["specialname"]), !value.isEmpty { name = value }
+            cover = JS.string(node["imgurl"]) ?? JS.string(node["banner"]) ?? JS.string(node["user_avatar"])
+        }
+
+        // 2. 歌曲列表分页全量抓取
+        var songs: [RemoteSong] = []
+        var total = 0
+        var page = 1
+        let pageSize = 100
+        let maxPages = 50
+
+        while page <= maxPages {
+            var params: [String: String] = [
+                "srcappid": "2919", "clientver": "20000", "clienttime": now(),
+                "mid": now(), "uuid": now(), "dfid": "-",
+                "uid": "0", "appid": "1058", "token": "", "type": "0", "module": "playlist",
+                "page": String(page), "pagesize": String(pageSize),
+                "global_collection_id": id
+            ]
+            params["signature"] = sign(params)
+
+            guard let root = try? await getJSON(
+                "https://pubsongscdn.kugou.com/v2/get_other_list_file",
+                headers: headers,
+                query: params
+            ) else {
+                if page == 1 { throw PlaylistImportError.notFound }
+                break
+            }
+
+            let data = JS.dict(root["data"])
+            let batch = (JS.array(data?["info"]) ?? []).compactMap { JS.dict($0) }
+            if total == 0 { total = JS.int(data?["count"]) ?? 0 }
+            if batch.isEmpty { break }
+            songs.append(contentsOf: batch.compactMap(kugouCollectionSong))
+            if total > 0 && songs.count >= total { break }
+            if batch.count < pageSize { break }
+            page += 1
+        }
+
+        guard !songs.isEmpty else { throw PlaylistImportError.empty }
+        return RemotePlaylist(name: name, platform: .kugou, cover: cover, songs: songs)
+    }
+
+    /// collection 接口返回的歌曲字段：name（"歌手 - 歌名"）、hash、audio_id、mixsongid、cover、timelen
+    private static func kugouCollectionSong(_ raw: [String: Any]) -> RemoteSong? {
+        var title = JS.string(raw["name"]) ?? JS.string(raw["songname"]) ?? ""
+        var artist = JS.string(raw["singername"]) ?? ""
+        if title.isEmpty {
+            let filename = JS.string(raw["filename"]) ?? ""
+            title = filename.replacingOccurrences(
+                of: #"\.(mp3|flac|m4a|ape|wav|ogg|aac|wma)$"#,
+                with: "",
+                options: [.regularExpression, .caseInsensitive]
+            )
+        }
+        // "歌手 - 歌名" 拆开
+        if artist.isEmpty, title.contains(" - ") {
+            let parts = title.components(separatedBy: " - ")
+            if parts.count >= 2 {
+                artist = parts[0].trimmingCharacters(in: .whitespaces)
+                title = parts.dropFirst().joined(separator: " - ").trimmingCharacters(in: .whitespaces)
+            }
+        }
+        guard !title.isEmpty else { return nil }
+        let ms = JS.int(raw["timelen"]) ?? 0
+        let seconds = ms > 0 ? ms / 1000 : (JS.int(raw["duration"]) ?? 0)
+        let hash = JS.string(raw["hash"]) ?? ""
+        let cover = JS.string(raw["cover"]) ?? JS.string(raw["img"])
+        return RemoteSong(
+            title: title,
+            artist: artist,
+            album: JS.string(raw["album_name"]),
+            duration: max(0, seconds),
+            source: .kugou,
+            sourceID: hash,
+            artwork: DomesticSource.normalizeArtwork(cover)
+        )
+    }
+
     private static func kugouSong(_ raw: [String: Any]) -> RemoteSong? {
         var title = JS.string(raw["songname"]) ?? ""
         var artist = JS.string(raw["singername"]) ?? ""
@@ -637,8 +761,12 @@ enum PlaylistFetcher {
 
     // MARK: 通用 HTTP
 
-    private static func getJSON(_ urlString: String, headers: [String: String]) async throws -> [String: Any]? {
-        guard let url = URL(string: urlString) else { return nil }
+    private static func getJSON(_ urlString: String, headers: [String: String], query: [String: String]? = nil) async throws -> [String: Any]? {
+        var components = URLComponents(string: urlString)
+        if let query {
+            components?.queryItems = query.sorted { $0.key < $1.key }.map { URLQueryItem(name: $0.key, value: $0.value) }
+        }
+        guard let url = components?.url else { return nil }
         var request = URLRequest(url: url)
         request.timeoutInterval = 20
         headers.forEach { request.setValue($0.value, forHTTPHeaderField: $0.key) }

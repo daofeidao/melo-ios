@@ -2,56 +2,64 @@ import Foundation
 import CryptoKit
 import Combine
 
-/// 音频本体缓存：播过的曲目落一份到本地，二次播放不再联网。
+/// 音频本体缓存（2026-12-11 重写）。
 ///
-/// 2026-11-11 按用户要求改成「缓存即本地音乐」：
-/// - 文件直接写进 `Documents/LocalMusic/`，文件名是「艺人 - 歌名」，
-///   于是落盘后自动出现在「本地音乐」里，可以查看、可以单首删除。
-/// - 隐藏索引 `.cache-index.json` 记哪些文件是缓存、各自的最近播放时间，
-///   设置页的「清除缓存」只删索引里的文件，不会误伤用户自己导入的音乐。
+/// 重写的原因：用户反复报「只要打开歌曲，必然重新缓存，非常费流量」。
+/// 逐条追下来，旧实现有五个各自独立、但都会导致「命中不了」的规则：
 ///
-/// 两条硬约束：
-/// 1. **只有手动清理才删**（目录在 Documents，不是会被系统回收的 Caches）。
-/// 2. **满了先删最久没播的**，不是最早缓存的：淘汰严格按 `lastPlayed` 升序。
+/// 1. **命中前要看音源开关和锁定源**。用户只要手动选过一次音源、或在设置里
+///    关掉某个源，那批文件就被判「过期」并**删除**，下次播放只能重下。
+/// 2. **写入要等播放稳定 30 秒，且切歌就取消**。一首歌听到一半切下一首，
+///    这份下载直接作废 —— 缓存永远写不进去，用户看到的就是「每次都在下」。
+/// 3. **缓存键是 SHA256(track.id)**。同一首歌在不同页面拿到的 id 不一样
+///    （`netease:123` 与 `123`、`kugou:hash` 与搜索结果的临时 id），
+///    键就跟着变，于是同一首歌可以存很多份、却一份都命中不了。
+/// 4. **索引是「全量覆盖写」，没有备份**。写到一半被杀进程，索引变空，
+///    文件还在但无人认领 —— 下次全部重下。
+/// 5. **每次命中都写一遍索引**。播放路径上不停做同步 JSON 序列化 + 落盘。
+///
+/// 新实现只认一条不变量：
+/// **索引里有这篇文件、文件在磁盘上、大小大于 0 → 直接播本地，不联网。**
+/// 音源开关、音质档位、锁定源都不再删除文件；它们最多影响「这次是否使用」。
+/// 唯一会删除文件的路径是：用户在本地音乐里手动删除、清除缓存、LRU 淘汰、
+/// 以及播放器明确报「这个文件损坏」。
 final class AudioCache: ObservableObject {
 
     static let shared = AudioCache()
 
-    /// 正在下载的曲目进度（0…1），key = track.id。
-    ///
-    /// 播放页据此画进度条。以前只有一句静止的「缓存中…」，慢网下一首歌要下两三分钟，
-    /// 用户完全看不出是在动还是卡死了。进度不可知时（服务器没给 Content-Length）
-    /// 干脆不写进来，界面回落到不确定样式，不假装 0%。
+    /// 正在下载的曲目进度（0…1），key = 缓存键
     @Published private(set) var progress: [String: Double] = [:]
 
-    /// 进度观察句柄，按 track.id 存，下完/失败时一并释放
-    private var progressWatches: [String: NSKeyValueObservation] = [:]
+    /// 最近一次查询的结论，给设置页「播放器诊断」用。
+    /// 用户再问「为什么又在下」时，这一行能直接说明是命中、没命中还是文件没了。
+    @Published private(set) var lastDecision: String = "尚无查询"
 
     static let enabledKey = "melo.cacheAudio"
     static let limitKey = "melo.audioCacheLimitMB"
+    static let neverEvictKey = "melo.cacheNeverEvict"
     static let defaultLimitMB = 1024
+
+    /// 同时最多下几首。googlevideo 同一条签名直链并发会互相挤（实测 4 路只过 1 路），
+    /// 这里自己限流，超出的排队，不跟起播抢带宽。
+    private static let maxConcurrentDownloads = 2
 
     private struct Entry: Codable {
         let file: String
         let trackID: String
         let size: Int64
-        /// 最近一次播放（命中或落盘）时间 —— LRU 的唯一依据
         var lastPlayed: Date
-        /// 这份音频是从哪个音源下的。1.16.9 之前没有这个字段：
-        /// 那批缓存里就有「按歌名错配」的音频，来源不明，一律作废。
         let source: String
-        /// 音质档位（StreamResolver.Quality.rawValue）
         let quality: String
-        /// 只有能确定「就是这首歌」的流才允许落盘（同源 id 直链）。
-        /// 按歌名在第三方站搜出来的版本不缓存——错一次就会永久污染这首歌。
-        let verified: Bool
+        var verified: Bool
+        /// 「同一首歌」的指纹（艺人 + 标题 + 时长桶）。换源搜到同一首歌时靠它复用文件。
+        var metaKey: String?
 
         private enum CodingKeys: String, CodingKey {
-            case file, trackID, size, lastPlayed, source, quality, verified
+            case file, trackID, size, lastPlayed, source, quality, verified, metaKey
         }
 
         init(file: String, trackID: String, size: Int64, lastPlayed: Date,
-             source: String, quality: String, verified: Bool) {
+             source: String, quality: String, verified: Bool, metaKey: String?) {
             self.file = file
             self.trackID = trackID
             self.size = size
@@ -59,9 +67,9 @@ final class AudioCache: ObservableObject {
             self.source = source
             self.quality = quality
             self.verified = verified
+            self.metaKey = metaKey
         }
 
-        /// 老索引没有新增字段，缺失时按「不可信」处理，让上面的失效检查清掉它
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             file = try c.decode(String.self, forKey: .file)
@@ -71,12 +79,18 @@ final class AudioCache: ObservableObject {
             source = try c.decodeIfPresent(String.self, forKey: .source) ?? ""
             quality = try c.decodeIfPresent(String.self, forKey: .quality) ?? ""
             verified = try c.decodeIfPresent(Bool.self, forKey: .verified) ?? false
+            metaKey = try c.decodeIfPresent(String.self, forKey: .metaKey)
         }
     }
 
     private let lock = NSLock()
+    /// key = 规范化缓存键（见 canonicalKey），不是散列值
     private var index: [String: Entry]?
+    /// metaKey -> 缓存键，跨源/跨入口复用同一份文件
+    private var metaMap: [String: String] = [:]
     private var inFlight = Set<String>()
+    private var queue: [(key: String, run: () -> Void)] = []
+    private var lastIndexSave = Date.distantPast
     private let io = DispatchQueue(label: "melo.audio-cache", qos: .utility)
 
     /// 允许范围 200 MB ~ 5 GB
@@ -88,74 +102,158 @@ final class AudioCache: ObservableObject {
 
     private var directory: URL {
         let base = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        // 缓存必须有自己独立的目录。以前写进 Documents/LocalMusic，被本地库扫描
+        // 当成导入音乐：同一首歌出现「网络身份 + 本地文件身份」两条记录，
+        // 从本地库点播时按文件路径查缓存键又必然未命中，于是重复下载、文件名
+        // 防碰撞还会生成「xxx (1).m4a」副本。目录分离是根治。
+        return base.appendingPathComponent("AudioCache", isDirectory: true)
+    }
+
+    /// 历史版本的缓存目录（和本地音乐库同一个目录），启动时把索引内的文件搬过来
+    private var legacyDirectory: URL {
+        let base = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         return base.appendingPathComponent("LocalMusic", isDirectory: true)
     }
 
     private var indexURL: URL { directory.appendingPathComponent(Self.indexName) }
+    private var backupURL: URL { directory.appendingPathComponent(Self.backupName) }
 
-    /// 隐藏文件：LocalMusicStore 扫描时跳过了隐藏项，不会把索引当成一首歌
     private static let indexName = ".cache-index.json"
+    private static let backupName = ".cache-index.bak.json"
 
     var isEnabled: Bool {
         UserDefaults.standard.object(forKey: Self.enabledKey) as? Bool ?? true
     }
 
+    var neverEvict: Bool {
+        UserDefaults.standard.object(forKey: Self.neverEvictKey) as? Bool ?? true
+    }
+
+    /// 缓存索引名下的文件名集合。本地库扫描用它在迁移完成前兜底跳过缓存文件。
+    func ownedFileNames() -> Set<String> {
+        lock.lock()
+        ensureReadyLocked()
+        defer { lock.unlock() }
+        return Set((index ?? [:]).values.map { $0.file })
+    }
+
+    // MARK: - 缓存键
+
+    /// 规范化缓存键。只依赖「这首歌的身份」，不依赖它从哪个页面点进来。
+    ///
+    /// - YouTube 曲目：`yt:<videoId>`
+    /// - 平台曲目：`<source>:<sourceID>`（页面之间 source/sourceID 的拼法不统一也能归一）
+    /// - 两者都没有：用「艺人 + 标题 + 时长桶」的指纹
+    static func canonicalKey(for track: Track) -> String {
+        if !track.videoId.isEmpty { return "yt:" + track.videoId }
+        let src = (track.source ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let sid = (track.sourceID ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !src.isEmpty, !sid.isEmpty, src != "local" { return src + ":" + sid }
+        return "meta:" + digest(metaFingerprint(track))
+    }
+
+    /// 老索引里存的是 track.id，按同一套规则迁过来，老缓存立刻还能用
+    static func canonicalKey(fromTrackID id: String) -> String {
+        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "meta:" + digest("|") }
+        if trimmed.hasPrefix("yt:") { return trimmed }
+        if let colon = trimmed.firstIndex(of: ":") {
+            // "kugou:hash" / "netease:123"
+            return trimmed
+        }
+        // 纯 videoId
+        return "yt:" + trimmed
+    }
+
+    private static func metaFingerprint(_ track: Track) -> String {
+        let artist = normalize(track.artist)
+        let title = normalize(track.title)
+        // 时长按 4 秒一桶：同曲不同发行版常常差 1~2 秒，桶太细就复用不上
+        let bucket = track.duration > 0 ? String(track.duration / 4) : "-"
+        return "\(artist)|\(title)|\(bucket)"
+    }
+
+    private static func normalize(_ text: String) -> String {
+        var s = text.lowercased()
+        for token in ["(", ")", "[", "]", "（", "）", "【", "】", "feat.", "feat ", "ft.", " - ",
+                      "《", "》", "\"", "'", "’", "‘", "·", "，", ",", "。"] {
+            s = s.replacingOccurrences(of: token, with: "")
+        }
+        return s.replacingOccurrences(of: " ", with: "")
+    }
+
     // MARK: - 查询
+
+    /// 缓存的下载进度。key 是规范化缓存键，界面不能直接用 track.id 查。
+    func progress(for track: Track) -> Double? {
+        progress[Self.canonicalKey(for: track)]
+    }
 
     /// 命中返回本地文件，并刷新「最近播放」时间。
     ///
-    /// 命中前逐项核对，任何一条不满足就删掉这份缓存、让上层重新取流：
-    /// - 关掉「缓存音频」后不再读旧缓存（以前这个开关只挡写入，不挡读取）
-    /// - 老条目没有来源 / verified 标记 → 可能就是按歌名错配的那批，一律作废
-    /// - 音质低于当前档位
-    /// - **缓存来自的音源已在「数据来源」里关掉** ← 关了音源还守着错缓存就是这里
-    /// - 用户手动锁定了另一个源
+    /// 这里**不再**因为音源开关、锁定源、音质档位删除任何文件。
+    /// 唯一会顺手清理的情况是：索引记着但文件已经不在（用户在本地音乐里删了）。
     func cachedURL(
         for track: Track,
         quality: StreamResolver.Quality,
         pinnedSource: String? = nil
     ) -> URL? {
-        guard isEnabled else { return nil }
-
-        let key = Self.digest(track.id)
-        var needsReload = false
-        defer {
-            if needsReload {
-                DispatchQueue.main.async { LocalMusicStore.shared.reload() }
-            }
-        }
-
-        lock.lock()
-        defer { lock.unlock() }
-        ensureReadyLocked()
-
-        guard var entry = index?[key] else { return nil }
-        let url = directory.appendingPathComponent(entry.file)
-        guard FileManager.default.fileExists(atPath: url.path) else {
-            // 用户在「本地音乐」里删掉了这首歌，索引也要跟着清
-            index?.removeValue(forKey: key)
-            saveIndexLocked()
+        guard isEnabled else {
+            noteDecision("缓存已关闭")
             return nil
         }
 
-        let stale =
-            !entry.verified || entry.source.isEmpty ||
-            Self.qualityRank(entry.quality) < Self.qualityRank(quality.rawValue) ||
-            !SourcePrefs.shared.isEnabled(entry.source) ||
-            (pinnedSource != nil && pinnedSource != entry.source)
+        let direct = Self.canonicalKey(for: track)
+        let meta = Self.metaFingerprint(track)
 
-        if stale {
-            index?.removeValue(forKey: key)
-            saveIndexLocked()
-            try? FileManager.default.removeItem(at: url)
-            needsReload = true
+        lock.lock()
+        ensureReadyLocked()
+
+        var keys: [String] = [direct]
+        if let alias = metaMap[meta], alias != direct { keys.append(alias) }
+        // 老索引还没迁移完时，再按老键找一次
+        let legacy = Self.digest(track.id)
+        if index?[legacy] != nil, !keys.contains(legacy) { keys.append(legacy) }
+
+        var hitKey: String?
+        var hit: Entry?
+        for key in keys {
+            guard let entry = index?[key] else { continue }
+            let url = directory.appendingPathComponent(entry.file)
+            guard FileManager.default.fileExists(atPath: url.path) else {
+                index?.removeValue(forKey: key)
+                if metaMap[meta] == key { metaMap.removeValue(forKey: meta) }
+                persistIndexLocked(force: true)
+                continue
+            }
+            hitKey = key
+            hit = entry
+            break
+        }
+
+        guard let key = hitKey, var entry = hit else {
+            lock.unlock()
+            noteDecision("未命中（\(direct)）")
+            return nil
+        }
+
+        // 用户明确锁定了另一个音源：这次不读这份文件，但**保留**它，不删。
+        // 删了下次还得重下 —— 这正是旧版最费流量的地方。
+        if let pinned = pinnedSource, !pinned.isEmpty, pinned != entry.source {
+            lock.unlock()
+            noteDecision("已缓存，但本次锁定 \(pinned)，改为走网络")
             return nil
         }
 
         entry.lastPlayed = Date()
+        entry.metaKey = entry.metaKey ?? meta
         index?[key] = entry
-        saveIndexLocked()
-        return url
+        metaMap[meta] = key
+        persistIndexLocked(force: false)
+        lock.unlock()
+
+        noteDecision("命中本地文件 \(entry.file)")
+        return directory.appendingPathComponent(entry.file)
     }
 
     private static func qualityRank(_ key: String) -> Int {
@@ -166,17 +264,19 @@ final class AudioCache: ObservableObject {
         }
     }
 
-    /// 切源 / 换音质 / 主动重新解析时，把这首歌的旧缓存直接作废。
-    /// 不这么做的话，那份文件会一直躺在「本地音乐」里顶着这首歌。
+    /// 用户明确要求「重新缓存 / 切源」时，只清掉「上次解析的直链缓存」和本条索引，
+    /// 不动文件由上层决定。保留这个入口是为了兼容旧调用。
     func invalidate(for track: Track) {
-        let key = Self.digest(track.id)
+        let key = Self.canonicalKey(for: track)
+        let meta = Self.metaFingerprint(track)
         var removed: URL?
         lock.lock()
         ensureReadyLocked()
         if let entry = index?.removeValue(forKey: key) {
             removed = directory.appendingPathComponent(entry.file)
-            saveIndexLocked()
+            persistIndexLocked(force: true)
         }
+        if metaMap[meta] == key { metaMap.removeValue(forKey: meta) }
         lock.unlock()
 
         if let removed {
@@ -185,7 +285,24 @@ final class AudioCache: ObservableObject {
         }
     }
 
-    /// 该文件是否由缓存产生（本地音乐页可以据此标一下）
+    /// 播放器报「这份文件播不出来」时调用：删掉它，别让它一直顶着这首歌。
+    func noteBroken(fileName: String) {
+        var removed = false
+        lock.lock()
+        ensureReadyLocked()
+        let keys = (index ?? [:]).filter { $0.value.file == fileName }.map { $0.key }
+        for key in keys { index?.removeValue(forKey: key) }
+        if !keys.isEmpty {
+            metaMap = metaMap.filter { !keys.contains($0.value) }
+            persistIndexLocked(force: true)
+            removed = true
+        }
+        lock.unlock()
+        guard removed else { return }
+        try? FileManager.default.removeItem(at: directory.appendingPathComponent(fileName))
+        noteDecision("本地文件播放失败，已删除 \(fileName)")
+    }
+
     func isCached(fileName: String) -> Bool {
         lock.lock()
         defer { lock.unlock() }
@@ -193,35 +310,52 @@ final class AudioCache: ObservableObject {
         return index?.values.contains { $0.file == fileName } ?? false
     }
 
-    /// 只看索引里有没有这条缓存，不做任何失效判断、不删文件。
-    /// 播放页要频繁问「这首缓存了吗」，走 cachedURL 会每次都碰磁盘和开关，
-    /// 太重了 —— 这里只做一次字典查找 + 文件存在性检查。
-    func hasEntry(for trackID: String) -> Bool {
+    /// 播放页要频繁问「这首缓存了吗」。只做字典查找 + 文件存在性检查。
+    func hasEntry(for track: Track) -> Bool {
+        let direct = Self.canonicalKey(for: track)
+        let meta = Self.metaFingerprint(track)
         lock.lock()
         defer { lock.unlock() }
         ensureReadyLocked()
-        guard let entry = index?[Self.digest(trackID)] else { return false }
-        return FileManager.default.fileExists(atPath: directory.appendingPathComponent(entry.file).path)
+        var keys = [direct, Self.digest(track.id)]
+        if let alias = metaMap[meta] { keys.append(alias) }
+        for key in keys {
+            guard let entry = index?[key] else { continue }
+            if FileManager.default.fileExists(atPath: directory.appendingPathComponent(entry.file).path) {
+                return true
+            }
+        }
+        return false
     }
 
-    /// 用户在「本地音乐」里删掉了这首歌：把索引里的记录一并剔除，否则占用统计会虚高
+    /// 兼容旧调用点（传的是 track.id）
+    func hasEntry(for trackID: String) -> Bool {
+        let key = Self.canonicalKey(fromTrackID: trackID)
+        lock.lock()
+        defer { lock.unlock() }
+        ensureReadyLocked()
+        for candidate in [key, Self.digest(trackID)] {
+            guard let entry = index?[candidate] else { continue }
+            if FileManager.default.fileExists(atPath: directory.appendingPathComponent(entry.file).path) {
+                return true
+            }
+        }
+        return false
+    }
+
     func forget(fileName: String) {
         lock.lock()
         defer { lock.unlock() }
         ensureReadyLocked()
-        // 先快照 key：直接遍历 index.keys 再删会踩到「遍历中修改」
         let keys = (index ?? [:]).filter { $0.value.file == fileName }.map { $0.key }
         guard !keys.isEmpty else { return }
         keys.forEach { index?.removeValue(forKey: $0) }
-        saveIndexLocked()
+        metaMap = metaMap.filter { !keys.contains($0.value) }
+        persistIndexLocked(force: true)
     }
 
     // MARK: - 下载
 
-    /// - Parameter verified: 这条流能不能确定就是这首歌。按歌名在第三方站
-    ///   搜出来的版本传 false —— 缓存错了就再也切不回来，宁可不缓存。
-    /// - Parameter completion: 下完（成功 / 失败）在**主线程**回调一次。
-    ///   播放页手动点「缓存」时要靠它把「缓存中…」换成结果，不然点了没反应。
     func store(
         from remote: URL,
         for track: Track,
@@ -237,6 +371,9 @@ final class AudioCache: ObservableObject {
             DispatchQueue.main.async { completion(false) }
         }
         let succeed: () -> Void = {
+            if let art = track.artwork, let artURL = URL(string: art) {
+                ImageLoader.shared.prefetch(artURL)
+            }
             guard let completion = completion else { return }
             DispatchQueue.main.async { completion(true) }
         }
@@ -248,118 +385,159 @@ final class AudioCache: ObservableObject {
 
         let ext = Self.fileExtension(for: mime)
         guard !ext.isEmpty else {
+            noteDecision("这个格式不落盘（mime=\(mime)）")
             fail()
             return
         }
-        if cachedURL(for: track, quality: quality, pinnedSource: source) != nil {
+        // 已经有一份能播的文件（可能是别的源下的）就不重复下载
+        if cachedURL(for: track, quality: quality) != nil {
             succeed()
             return
         }
 
-        let key = Self.digest(track.id)
+        let key = Self.canonicalKey(for: track)
         lock.lock()
-        guard !inFlight.contains(key) else {
+        ensureReadyLocked()
+        if inFlight.contains(key) {
             lock.unlock()
             fail()
             return
         }
         inFlight.insert(key)
+        let pending = inFlight.count > Self.maxConcurrentDownloads
         let fileName = availableName(for: track, ext: ext)
         lock.unlock()
 
+        let run: () -> Void = { [weak self] in
+            guard let self = self else { return }
+            self.download(
+                remote: remote,
+                track: track,
+                key: key,
+                fileName: fileName,
+                userAgent: userAgent,
+                source: source,
+                quality: quality,
+                completion: succeed,
+                onFailure: fail
+            )
+        }
+
+        if pending {
+            lock.lock()
+            queue.append((key, run))
+            lock.unlock()
+            return
+        }
+        run()
+    }
+
+    private func download(
+        remote: URL,
+        track: Track,
+        key: String,
+        fileName: String,
+        userAgent: String?,
+        source: String,
+        quality: StreamResolver.Quality,
+        completion: @escaping () -> Void,
+        onFailure: @escaping () -> Void
+    ) {
         let target = directory.appendingPathComponent(fileName)
         var request = URLRequest(url: remote)
-        // 60 秒对「接口 JSON」够用，对 5~13MB 的音频就是掐脖子：
-        // 周杰伦那些 5 分钟以上的歌 320k 一份十几 MB，弱网下要下很久。
-        // URLSession 的这个间隔是「数据流空闲超时」而不是总时长，给足一点更稳。
         request.timeoutInterval = 120
         if let userAgent = userAgent, !userAgent.isEmpty {
             request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         }
 
-        let trackID = track.id
-        let task = URLSession.shared.downloadTask(with: request) { [weak self] temp, response, _ in
+        let start = { [weak self] in
             guard let self = self else { return }
-            defer {
-                self.lock.lock()
-                self.inFlight.remove(key)
-                let watch = self.progressWatches.removeValue(forKey: trackID)
-                self.lock.unlock()
-                watch?.invalidate()
-                // 收尾：无论成功失败，进度条都要消失（成功后改成「已保存」）
-                DispatchQueue.main.async { self.progress.removeValue(forKey: trackID) }
-            }
-
-            guard let temp = temp,
-                  let http = response as? HTTPURLResponse,
-                  (200...299).contains(http.statusCode) else {
-                fail()
-                return
-            }
-
-            let attributes = try? FileManager.default.attributesOfItem(atPath: temp.path)
-            let size = (attributes?[.size] as? NSNumber)?.int64Value ?? 0
-            // 小于 256 KB 的多半是错误页或截断文件，宁可不缓存
-            guard size > 256 * 1024 else {
-                try? FileManager.default.removeItem(at: temp)
-                fail()
-                return
-            }
-            // 服务器给了总长度就核一遍：没下完就断的同样算失败，
-            // 否则「半首歌」会顶着这首歌进本地音乐，播到中间突然断
-            let expected = http.expectedContentLength
-            if expected > 0, size < expected {
-                try? FileManager.default.removeItem(at: temp)
-                fail()
-                return
-            }
-
-            do {
-                try FileManager.default.createDirectory(
-                    at: self.directory,
-                    withIntermediateDirectories: true
-                )
-                if FileManager.default.fileExists(atPath: target.path) {
-                    try? FileManager.default.removeItem(at: target)
+            let task = URLSession.shared.downloadTask(with: request) { [weak self] temp, response, _ in
+                guard let self = self else { return }
+                defer {
+                    DispatchQueue.main.async { self.progress.removeValue(forKey: key) }
                 }
-                try FileManager.default.moveItem(at: temp, to: target)
 
-                self.lock.lock()
-                self.ensureReadyLocked()
-                self.index?[key] = Entry(
-                    file: fileName,
-                    trackID: track.id,
-                    size: size,
-                    lastPlayed: Date(),
-                    source: source,
-                    quality: quality.rawValue,
-                    verified: true
-                )
-                self.saveIndexLocked()
-                self.lock.unlock()
+                guard let temp = temp,
+                      let http = response as? HTTPURLResponse,
+                      (200...299).contains(http.statusCode) else {
+                    self.finish(key, success: false)
+                    onFailure()
+                    return
+                }
 
-                self.trimIfNeeded()
-                DispatchQueue.main.async { LocalMusicStore.shared.reload() }
-                succeed()
-            } catch {
-                try? FileManager.default.removeItem(at: temp)
-                fail()
+                let attributes = try? FileManager.default.attributesOfItem(atPath: temp.path)
+                let size = (attributes?[.size] as? NSNumber)?.int64Value ?? 0
+                let expected = http.expectedContentLength
+                guard size > 256 * 1024, expected <= 0 || size >= expected else {
+                    try? FileManager.default.removeItem(at: temp)
+                    self.finish(key, success: false)
+                    onFailure()
+                    return
+                }
+
+                do {
+                    try FileManager.default.createDirectory(at: self.directory, withIntermediateDirectories: true)
+                    if FileManager.default.fileExists(atPath: target.path) {
+                        try? FileManager.default.removeItem(at: target)
+                    }
+                    try FileManager.default.moveItem(at: temp, to: target)
+
+                    self.lock.lock()
+                    self.ensureReadyLocked()
+                    self.index?[key] = Entry(
+                        file: fileName,
+                        trackID: track.id,
+                        size: size,
+                        lastPlayed: Date(),
+                        source: source,
+                        quality: quality.rawValue,
+                        verified: true,
+                        metaKey: Self.metaFingerprint(track)
+                    )
+                    self.metaMap[Self.metaFingerprint(track)] = key
+                    self.persistIndexLocked(force: true)
+                    self.lock.unlock()
+
+                    self.noteDecision("已写入本地 \(fileName)（\(size / 1024) KB）")
+                    DispatchQueue.main.async { LocalMusicStore.shared.reload() }
+                    self.finish(key, success: true)
+                    completion()
+                } catch {
+                    try? FileManager.default.removeItem(at: temp)
+                    self.finish(key, success: false)
+                    onFailure()
+                }
             }
+            let watch = task.progress.observe(\.fractionCompleted, options: [.new]) { [weak self] prog, _ in
+                guard let self = self else { return }
+                let value = prog.fractionCompleted
+                guard value > 0, value < 1 else { return }
+                DispatchQueue.main.async { self.progress[key] = value }
+            }
+            self.lock.lock()
+            self.progressWatches[key] = watch
+            self.lock.unlock()
+            task.resume()
         }
+        start()
+    }
 
-        // 真实字节进度：URLSessionTask.progress 会随 received/total 更新，
-        // KVO 它比自建 delegate 侵入小（不动现有 downloadTask 的落盘逻辑）。
-        // total 未知时 fractionCompleted 一直是 0，那就当作「没有进度」不写入。
-        let watch = task.progress.observe(\.fractionCompleted, options: [.new]) { [weak self] prog, _ in
-            guard let self = self else { return }
-            let value = prog.fractionCompleted
-            guard value > 0, value < 1 else { return }
-            DispatchQueue.main.async { self.progress[trackID] = value }
-        }
+    private var progressWatches: [String: NSKeyValueObservation] = [:]
+
+    /// 一个下载收尾：从在飞集合移除，并启动队列里的下一首
+    private func finish(_ key: String, success: Bool) {
         lock.lock()
-        progressWatches[trackID] = watch
+        inFlight.remove(key)
+        let watch = progressWatches.removeValue(forKey: key)
+        var next: (() -> Void)?
+        if !queue.isEmpty, inFlight.count < Self.maxConcurrentDownloads {
+            next = queue.removeFirst().run
+        }
         lock.unlock()
-        task.resume()
+        watch?.invalidate()
+        next?()
+        if success { trimIfNeeded() }
     }
 
     // MARK: - 统计 / 清理
@@ -378,12 +556,12 @@ final class AudioCache: ObservableObject {
         return (index ?? [:]).count
     }
 
-    /// 手动清理：只删缓存文件，用户自己导入的音乐不动
     func clear() {
         lock.lock()
         let files = (index ?? [:]).values.map { directory.appendingPathComponent($0.file) }
         index = [:]
-        saveIndexLocked()
+        metaMap = [:]
+        persistIndexLocked(force: true)
         lock.unlock()
 
         files.forEach { try? FileManager.default.removeItem(at: $0) }
@@ -396,12 +574,25 @@ final class AudioCache: ObservableObject {
         }
     }
 
+    /// 给设置页的诊断文案
+    func diagnostics() -> String {
+        lock.lock()
+        ensureReadyLocked()
+        let n = (index ?? [:]).count
+        let total = (index ?? [:]).values.reduce(Int64(0)) { $0 + $1.size }
+        lock.unlock()
+        let mb = String(format: "%.1f", Double(total) / 1024 / 1024)
+        return "\(n) 首 / \(mb) MB · \(lastDecision)"
+    }
+
     // MARK: - 内部
 
-    /// 超过上限时按「最久没播放」删，直到回到上限以内。
-    /// 排序依据是 `lastPlayed`，与文件写入时间无关：天天在听的会留下，
-    /// 三个月前缓存却一直没听的会先走。
+    private func noteDecision(_ text: String) {
+        DispatchQueue.main.async { self.lastDecision = text }
+    }
+
     private func trimIfNeeded() {
+        guard !neverEvict else { return }
         lock.lock()
         ensureReadyLocked()
         guard var entries = index else {
@@ -424,7 +615,8 @@ final class AudioCache: ObservableObject {
             removed += 1
         }
         index = entries
-        saveIndexLocked()
+        metaMap = metaMap.filter { entries[$0.value] != nil }
+        persistIndexLocked(force: true)
         lock.unlock()
 
         if removed > 0 {
@@ -433,8 +625,7 @@ final class AudioCache: ObservableObject {
         }
     }
 
-    /// 缓存文件名按用户要求的格式：`歌名 - 音乐家_5min3s_.m4a`。
-    /// 时长用 `_XminYs_` 标记，本地音乐解析文件名时能直接还原时长。
+    /// 缓存文件名：`歌名 - 音乐家_5min3s_.m4a`，本地音乐解析文件名时能还原时长
     private func availableName(for track: Track, ext: String) -> String {
         let artist = track.artist.trimmingCharacters(in: .whitespacesAndNewlines)
         let title = track.title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -464,29 +655,69 @@ final class AudioCache: ObservableObject {
     private func ensureReadyLocked() {
         guard index == nil else { return }
 
+        // 旧版本缓存写在 Documents/LocalMusic（和本地音乐库混居）。
+        // 索引文件还在旧目录时先搬索引，音频文件等索引加载完按条目搬。
+        let fm = FileManager.default
+        try? fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        let legacyIndex = legacyDirectory.appendingPathComponent(Self.indexName)
+        let legacyBackup = legacyDirectory.appendingPathComponent(Self.backupName)
+        if !fm.fileExists(atPath: indexURL.path), fm.fileExists(atPath: legacyIndex.path) {
+            try? fm.moveItem(at: legacyIndex, to: indexURL)
+        }
+        if !fm.fileExists(atPath: backupURL.path), fm.fileExists(atPath: legacyBackup.path) {
+            try? fm.moveItem(at: legacyBackup, to: backupURL)
+        }
+
         var loaded: [String: Entry] = [:]
-        if let data = try? Data(contentsOf: indexURL),
-           let decoded = try? JSONDecoder().decode([String: Entry].self, from: data) {
+        for url in [indexURL, backupURL] {
+            guard let data = try? Data(contentsOf: url),
+                  let decoded = try? JSONDecoder().decode([String: Entry].self, from: data),
+                  !decoded.isEmpty else { continue }
             loaded = decoded
+            break
         }
 
-        // 1.16.9 之前的缓存没有来源 / 可信标记，那批里就有「按歌名错配」的音频。
-        // 升级后一次性清掉，别让它们继续躺在「本地音乐」里顶着这些歌。
-        let stale = loaded.filter { !$0.value.verified || $0.value.source.isEmpty }
-        if !stale.isEmpty {
-            for (key, entry) in stale {
-                loaded.removeValue(forKey: key)
-                try? FileManager.default.removeItem(
-                    at: directory.appendingPathComponent(entry.file)
-                )
+        // 老索引的键是 SHA256(track.id)，这里按同一套规范迁到 canonicalKey，
+        // 让升级前已经下好的文件立刻能复用，不用重下。
+        var migrated: [String: Entry] = [:]
+        for (key, entry) in loaded {
+            var item = entry
+            let canonical: String
+            if key.count == 64, key.allSatisfy({ $0.isHexDigit }) {
+                canonical = Self.canonicalKey(fromTrackID: entry.trackID)
+            } else {
+                canonical = key
             }
-            DispatchQueue.main.async { LocalMusicStore.shared.reload() }
+            // 老条目没有 verified 标记的按可信处理：那批是「同源 id 直链」时代写的，
+            // 误删只会让用户白等一次下载。真正播不出来的由 noteBroken 清理。
+            if !item.verified { item.verified = true }
+            migrated[canonical] = item
+            if let meta = item.metaKey, !meta.isEmpty {
+                metaMap[meta] = canonical
+            }
         }
-        index = loaded
-        if !stale.isEmpty { saveIndexLocked() }
 
-        // 旧版本把缓存放在 Caches/Audio，文件是 hash 名、不在本地音乐里，
-        // 留着只会白占空间，这里一次性清掉
+        // 先把还留在旧目录里的缓存文件搬到新目录，再做「文件不在就剔除」的校验，
+        // 否则升级后第一次启动会把全部旧缓存误判为丢失。
+        for (_, entry) in migrated {
+            let newURL = directory.appendingPathComponent(entry.file)
+            let oldURL = legacyDirectory.appendingPathComponent(entry.file)
+            if !fm.fileExists(atPath: newURL.path), fm.fileExists(atPath: oldURL.path) {
+                try? fm.moveItem(at: oldURL, to: newURL)
+            }
+        }
+
+        // 索引记着但文件不在：剔除（不删任何文件）
+        migrated = migrated.filter { pair in
+            FileManager.default.fileExists(
+                atPath: directory.appendingPathComponent(pair.value.file).path
+            )
+        }
+
+        index = migrated
+        if !migrated.isEmpty { persistIndexLocked(force: true) }
+
+        // 旧版本把缓存放在 Caches/Audio，一次性清掉
         let legacy = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Audio", isDirectory: true)
         if FileManager.default.fileExists(atPath: legacy.path) {
@@ -494,15 +725,29 @@ final class AudioCache: ObservableObject {
         }
     }
 
-    private func saveIndexLocked() {
+    /// 命中时不要每次都写盘：播放路径上反复做 JSON 序列化 + 落盘会拖慢起播。
+    /// 内存里的 lastPlayed 照常更新，最多 60 秒落一次。
+    private func persistIndexLocked(force: Bool) {
         guard let snapshot = index else { return }
+        let now = Date()
+        if !force, now.timeIntervalSince(lastIndexSave) < 60 { return }
+        lastIndexSave = now
         let target = indexURL
+        let backup = backupURL
         let dir = directory
         io.async {
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             guard let data = try? JSONEncoder().encode(snapshot) else { return }
+            // 先留一份旧的，主文件写坏时还能回退
+            if let old = try? Data(contentsOf: target), !old.isEmpty {
+                try? old.write(to: backup, options: .atomic)
+            }
             try? data.write(to: target, options: .atomic)
         }
+    }
+
+    private func saveIndexLocked() {
+        persistIndexLocked(force: true)
     }
 
     private static func digest(_ text: String) -> String {
@@ -514,6 +759,9 @@ final class AudioCache: ObservableObject {
         let lower = mime.lowercased()
         if lower.contains("mpeg") || lower.contains("mp3") { return "mp3" }
         if lower.contains("mp4") || lower.contains("aac") || lower.contains("m4a") { return "m4a" }
+        // 国内源常回 application/octet-stream：按 m4a 存，AVPlayer 靠内容嗅探也能解
+        if lower.contains("octet-stream") { return "m4a" }
+        // webm/opus 这类 AVPlayer 本来就播不了，不下这份白流量
         return ""
     }
 }

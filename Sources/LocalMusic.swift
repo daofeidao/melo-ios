@@ -36,8 +36,12 @@ final class LocalMusicStore: ObservableObject {
         )) ?? []
 
         let audioExtensions: Set<String> = ["mp3", "m4a", "aac", "flac", "wav", "aiff", "aif", "caf", "ogg", "opus"]
+        // 缓存索引名下的文件不是「导入的音乐」：即使迁移还没跑完也不收编，
+        // 否则同一首歌在本地库和缓存里各占一个身份，最近播放会出现两条。
+        let owned = AudioCache.shared.ownedFileNames()
         songs = files
             .filter { audioExtensions.contains($0.pathExtension.lowercased()) }
+            .filter { !owned.contains($0.lastPathComponent) }
             .map { Self.makeTrack(url: $0) }
             .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
 
@@ -104,27 +108,35 @@ final class LocalMusicStore: ObservableObject {
         )
     }
 
-    /// 时长要读 AVAsset，放到后台算，别卡住列表
+    /// 时长要读 AVAsset，放到后台算，别卡住列表。
+    ///
+    /// 只补「还缺时长」的那些：缓存文件名里本来就带 `_XminYs_`，duration 已经是对的。
+    /// 以前这里对目录里每首（包括几百首缓存）都跑一次 AVURLAsset.load(.duration)，
+    /// 而每落盘一首缓存都会触发 reload —— 播放过程中反复全量解析，CPU 和磁盘被占满，
+    /// 表现就是「播一会儿开始卡」。
     private func fillDurations() {
-        let snapshot = songs
+        let snapshot = songs.filter { $0.duration <= 0 }
         guard !snapshot.isEmpty else { return }
 
         Task.detached(priority: .utility) {
-            var updated: [Track] = []
-            for var track in snapshot {
+            var durations: [String: Int] = [:]
+            for track in snapshot {
                 if let url = LocalMusicStore.fileURL(for: track) {
                     let asset = AVURLAsset(url: url)
                     if let value = try? await asset.load(.duration), value.isNumeric {
-                        track.duration = max(0, Int(value.seconds))
+                        durations[track.id] = max(0, Int(value.seconds))
                     }
                 }
-                updated.append(track)
             }
-            let result = updated
+            guard !durations.isEmpty else { return }
+            let patch = durations
             await MainActor.run {
-                // 扫描期间用户可能又导入/删除了文件，数量对不上就别覆盖
-                if result.count == self.songs.count {
-                    self.songs = result
+                // 只回填时长，不整体替换数组：扫描期间用户可能又导入/删除过文件
+                self.songs = self.songs.map { track in
+                    guard let d = patch[track.id], d > 0, track.duration <= 0 else { return track }
+                    var copy = track
+                    copy.duration = d
+                    return copy
                 }
             }
         }

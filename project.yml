@@ -40,8 +40,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.daofeidao.melo
         PRODUCT_NAME: Melo
-        MARKETING_VERSION: "4.4.5"
-        CURRENT_PROJECT_VERSION: "47"
+        MARKETING_VERSION: "4.9.7"
+        CURRENT_PROJECT_VERSION: "77"
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
@@ -77,9 +77,16 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
+        # 深链：melo://album/<browseId> / melo://playlist/<id> / melo://search?q=xxx
+        # 这是 Apple Music 那套做法的核心 —— music:// 加上 App 内部的深链路由。
+        CFBundleURLTypes:
+          - CFBundleURLName: com.daofeidao.melo
+            CFBundleURLSchemes:
+              - melo
         UILaunchScreen:
           UIImageRespectsSafeAreaInsets: true
         UIApplicationSupportsIndirectInputEvents: true
+        NSCameraUsageDescription: "用于扫描车机/大屏上的跨设备同步二维码"
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
           NSExceptionDomains:

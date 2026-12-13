@@ -221,8 +221,13 @@ enum FlacHiSource {
             .map { normalize(String($0)) }
             .filter { !$0.isEmpty }
 
-        var best: Hit?
-        var bestScore = Int.min
+        // 先按「歌名 + 艺人」收一遍候选，再定参考时长。
+        // 广告文件（站点在歌曲前拼了约 12 秒酷狗广告）的坑：很多列表曲目
+        // track.duration = 0，原来的「时长差 > 8 秒拒收」整个不生效。
+        // 目标时长未知时改用候选集时长的中位数做基准——同一首歌的真实时长
+        // 会聚在一起，带广告的那条比中位数长 ~12 秒，直接当离群值剔除。
+        struct Cand { let hit: Hit; let nameScore: Int; let artistScore: Int }
+        var metaPassed: [Cand] = []
         for hit in hits {
             let raw = hit.title.lowercased()
             // 原曲自己就带版本词时不要误伤；否则改编版一律淘汰
@@ -252,11 +257,23 @@ enum FlacHiSource {
                 // 曲目没带艺人信息时，只有标题完全一致才敢自动用
                 continue
             }
+            metaPassed.append(Cand(hit: hit, nameScore: nameScore, artistScore: artistScore))
+        }
 
-            // 时长差超过 8 秒基本就是另一个版本
-            if duration > 0, hit.duration > 0, abs(hit.duration - duration) > 8 { continue }
+        // 参考时长：已知用目标时长；未知用候选集中位数（≥3 条才可靠）
+        let refDuration: Int? = duration > 0 ? duration : {
+            let sorted = metaPassed.map { $0.hit.duration }.filter { $0 > 0 }.sorted()
+            return sorted.count >= 3 ? sorted[sorted.count / 2] : nil
+        }()
 
-            let score = nameScore + artistScore - (duration > 0 ? abs(hit.duration - duration) : 0)
+        var best: Hit?
+        var bestScore = Int.min
+        for c in metaPassed {
+            let hit = c.hit
+            // 与参考时长差超过 8 秒：要么是另一个版本，要么是带广告的拼装文件
+            if let ref = refDuration, hit.duration > 0, abs(hit.duration - ref) > 8 { continue }
+
+            let score = c.nameScore + c.artistScore - (refDuration != nil ? abs(hit.duration - refDuration!) : 0)
             if score > bestScore { bestScore = score; best = hit }
         }
         return best

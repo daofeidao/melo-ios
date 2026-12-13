@@ -17,7 +17,8 @@ final class Library: ObservableObject {
     private let didSeedKey = "melo.didSeedDefaults"
 
     private init() {
-        recent = Self.load(recentKey)
+        // 一次性归并：旧版本按 track.id 去重，同一首歌的网络/本地两条记录在这里合并
+        recent = TrackIdentity.dedupe(Self.load(recentKey)) { TrackIdentity.key($0) }
         favorites = Self.load(favoritesKey)
         savedCollections = Self.loadCollections(savedCollectionsKey)
         let savedArtists = UserDefaults.standard.stringArray(forKey: likedArtistsKey)
@@ -88,7 +89,8 @@ final class Library: ObservableObject {
 
     func addRecent(_ track: Track) {
         guard !track.title.isEmpty else { return }
-        var list = recent.filter { $0.id != track.id }
+        let identity = TrackIdentity.key(track)
+        var list = recent.filter { TrackIdentity.key($0) != identity }
         list.insert(track, at: 0)
         if list.count > 60 { list = Array(list.prefix(60)) }
         recent = list
@@ -213,6 +215,12 @@ final class Library: ObservableObject {
     }
 
     /// 从备份恢复：整体替换，不做合并 —— 合并只会让"恢复"变得不可预期
+    /// 跨设备同步：整批替换喜欢的艺人
+    func replaceLikedArtists(_ artists: [String]) {
+        likedArtists = artists
+        UserDefaults.standard.set(artists, forKey: likedArtistsKey)
+    }
+
     func replace(favorites newFavorites: [Track], recent newRecent: [Track],
                  collections newCollections: [MediaCollection]) {
         favorites = newFavorites

@@ -133,6 +133,7 @@ struct SettingsView: View {
     @AppStorage("melo.appearance") private var appearance: String = AppearanceMode.system.rawValue
     @AppStorage(AudioCache.enabledKey) private var cacheAudio = true
     @AppStorage(AudioCache.limitKey) private var cacheLimitMB = AudioCache.defaultLimitMB
+    @AppStorage(AudioCache.neverEvictKey) private var cacheNeverEvict = true
     @AppStorage(VolumeShortcut.enabledKey) private var volumeSkipEnabled = true
     @AppStorage(VolumeShortcut.plusIsPreviousKey) private var volumePlusPrevious = true
     /// 下拉触发距离可选项（pt）
@@ -162,6 +163,10 @@ struct SettingsView: View {
     }
 
     @State private var showPairing = false
+    @State private var showPairingScan = false
+    @AppStorage("melo.swipeBackClose") private var swipeBackClose = false
+    @AppStorage("melo.miniPlayerOpacity") private var miniPlayerOpacity = 0.72
+    @AppStorage("melo.artistExpandAll") private var artistExpandAll = false
     @AppStorage(LibraryPullSettings.enabledKey) private var pullToSettingsEnabled = true
     @AppStorage(LibraryPullSettings.distanceKey) private var pullToSettingsDistance = LibraryPullSettings.defaultDistance
     @AppStorage(VolumeShortcut.minIntervalKey) private var volumeMinGapMs = VolumeShortcut.defaultMinMs
@@ -198,269 +203,9 @@ struct SettingsView: View {
 
     var body: some View {
         List {
-            // 音乐源：从彩蛋页提到设置首页。排序 + 开关是日常会用到的，
-            // 不该藏在连点七次版本号后面；登录/验证这类低频操作留在子页面里。
-            Section {
-                NavigationLink(destination: DataSourceSettingsView()) {
-                    HStack(spacing: 12) {
-                        Image(systemName: "antenna.radiowaves.left.and.right")
-                            .foregroundColor(Theme.accent)
-                        Text("音乐源")
-                        Spacer()
-                        Text("\(SourcePrefs.shared.orderedBuiltIn.filter { SourcePrefs.shared.isEnabled($0.id) }.count)/\(SourcePrefs.shared.builtIn.count)")
-                            .foregroundColor(Theme.secondaryLabel)
-                    }
-                }
-            } header: {
-                Text(L("Playback"))
-            }
-
-            // 外观排到最顶：换主题是最常用的设置项（说明文字已按要求去掉）
-            Section {
-                Picker(L("Appearance"), selection: $appearance) {
-                    ForEach(AppearanceMode.allCases) { mode in
-                        Text(mode.label).tag(mode.rawValue)
-                    }
-                }
-                .pickerStyle(SegmentedPickerStyle())
-                .labelsHidden()
-            } header: {
-                Text(L("Appearance"))
-            }
-
-            Section {
-                Toggle(L("Cache played audio"), isOn: $cacheAudio)
-                Picker(L("Cache limit"), selection: $cacheLimitMB) {
-                    Text("200 MB").tag(200)
-                    Text("500 MB").tag(500)
-                    Text("1 GB").tag(1024)
-                    Text("2 GB").tag(2048)
-                    Text("3 GB").tag(3072)
-                    Text("5 GB").tag(5120)
-                }
-                HStack {
-                    Text(L("Audio cache"))
-                    Spacer()
-                    Text(cacheBytes > 0
-                         ? ByteCountFormatter.string(fromByteCount: cacheBytes, countStyle: .file)
-                         : "—")
-                        .foregroundColor(Theme.secondaryLabel)
-                }
-                Button {
-                    showClearCacheConfirm = true
-                } label: {
-                    Text(L("Clear audio cache"))
-                        .foregroundColor(.red)
-                }
-            } header: {
-                Text(L("Storage"))
-            }
-
-            #if !targetEnvironment(macCatalyst)
-            Section {
-                Toggle(L("Volume buttons: double-press to skip"), isOn: $volumeSkipEnabled)
-                    .onChange(of: volumeSkipEnabled) { value in
-                        VolumeShortcut.isEnabled = value
-                    }
-                if volumeSkipEnabled {
-                    Toggle(L("Volume up skips back"), isOn: $volumePlusPrevious)
-
-                    // 双击间隔区间：两次按下的间隔必须落在 [最短, 最长] 内才算双击。
-                    // 太快是手滑连按（容易误切歌），太慢是两次独立的音量调节（会干扰调音量）。
-                    // 数值由用户自己填：最短不低于 80ms，最长不超过 900ms。
-                    HStack(spacing: 6) {
-                        Text("双击间隔")
-                        Spacer()
-                        TextField("80", text: $volumeMinText)
-                            .keyboardType(.numberPad)
-                            .multilineTextAlignment(.trailing)
-                            .frame(width: 54)
-                        Text("–").foregroundColor(Theme.secondaryLabel)
-                        TextField("300", text: $volumeMaxText)
-                            .keyboardType(.numberPad)
-                            .multilineTextAlignment(.trailing)
-                            .frame(width: 54)
-                        Text("ms").foregroundColor(Theme.secondaryLabel)
-                    }
-                    .onAppear {
-                        if volumeMinText.isEmpty { volumeMinText = "\(volumeMinGapMs)" }
-                        if volumeMaxText.isEmpty { volumeMaxText = "\(volumeMaxGapMs)" }
-                    }
-                    .onChange(of: volumeMinText) { _ in commitVolumeGap() }
-                    .onChange(of: volumeMaxText) { _ in commitVolumeGap() }
-                }
-            } header: {
-                Text(L("Playback"))
-            } footer: {
-                Text(L("Double-press volume up for the previous track, volume down for the next one. Works while a track is playing; the volume itself is put back where it was.") + "\n两次按键的间隔要落在上面的区间内才算双击：太快是误触，太慢是两次独立的音量调节，都不会切歌。默认 80–300ms，可填 80–900ms。")
-            }
-
-            // 跨设备同步（接收端）：显示二维码，手机扫码把设置与收藏推过来
-            Section {
-                Button {
-                    showPairing = true
-                } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: "qrcode")
-                            .foregroundColor(Theme.accent)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("跨设备同步")
-                            Text("让手机扫码，把设置、收藏与自建分类同步到这台设备")
-                                .font(.system(size: 12))
-                                .foregroundColor(Theme.secondaryLabel)
-                        }
-                        Spacer()
-                    }
-                }
-            } header: {
-                Text("个人")
-            }
-            .sheet(isPresented: $showPairing) {
-                PairingReceiveView()
-            }
-
-            // 快捷手势设置：资料库下拉打开设置（可开关 + 可调距离）
-            Section {
-                Toggle("资料库下拉打开设置", isOn: $pullToSettingsEnabled)
-                if pullToSettingsEnabled {
-                    HStack(spacing: 6) {
-                        Text("触发距离")
-                        Spacer()
-                        TextField("120", text: $pullDistanceText)
-                            .keyboardType(.numberPad)
-                            .multilineTextAlignment(.trailing)
-                            .frame(width: 56)
-                        Text("pt").foregroundColor(Theme.secondaryLabel)
-                    }
-                    .onAppear {
-                        if pullDistanceText.isEmpty { pullDistanceText = "\(pullToSettingsDistance)" }
-                    }
-                    .onChange(of: pullDistanceText) { _ in commitPullDistance() }
-                }
-            } header: {
-                Text("快捷手势设置")
-            } footer: {
-                Text("在资料库列表顶部继续向下拉，把「资料库」这几个字拉离顶部超过设定距离，就会打开设置。默认 120pt：调大更不容易误触，调小更容易触发；可填 40–300pt。关掉开关则完全不会触发。")
-            }
-            #endif
-
-            // 清空最近播放已挪到「现在就听 → 最近播放」标题右侧
-
-            #if targetEnvironment(macCatalyst)
-            Section {
-                Toggle("播放页左右滑动切歌", isOn: $macGestureTracks)
-                Toggle("上下滑动调节音量", isOn: $macGestureVolume)
-                Toggle("播放页下滑关闭", isOn: $macGestureDismiss)
-            } header: {
-                Text("触控板手势")
-            } footer: {
-                Text("两指快滑（速度够快）才触发，慢滚翻列表不受影响。播放页左右滑切歌；上下滑调系统音量；播放页下滑关闭。")
-            }
-
-            Section {
-                Picker("切栏目手势", selection: $macTabSwipeMode) {
-                    Text("两指滑动（避开横向滚动）").tag("two-bg")
-                    Text("三指滑动").tag("three")
-                    Text("关闭").tag("off")
-                }
-            } header: {
-                Text("栏目切换")
-            } footer: {
-                Text("排行榜、喜欢艺人等横向滚动区域会自动避开。「三指滑动」需在 系统设置 → 辅助功能 → 触控板 开启「三指拖移」；若系统手势拦截了三指滑动，请用「两指滑动」模式。")
-            }
-
-            Section {
-                Toggle("启用键盘快捷键", isOn: $macKeyboardEnabled)
-                if macKeyboardEnabled {
-                    ForEach(ShortcutStore.Action.allCases, id: \.self) { action in
-                        ShortcutSettingRow(action: action)
-                            .id("\(action.rawValue)-\(shortcutRefresh)")
-                    }
-                    Button("恢复默认快捷键") {
-                        ShortcutStore.resetAll()
-                        shortcutRefresh += 1
-                    }
-                    .foregroundColor(.red)
-                }
-            } header: {
-                Text("自定义快捷键")
-            } footer: {
-                Text("点「修改」后按下想要的组合键即可绑定，Esc 取消。媒体键（F7/F8/F9）始终有效不受影响。")
-            }
-            #endif
-
-            Section {
-                Button {
-                    prepareExport()
-                } label: {
-                    HStack {
-                        Text(L("Export Backup"))
-                        Spacer()
-                        Image(systemName: "square.and.arrow.up")
-                            .foregroundColor(Theme.secondaryLabel)
-                    }
-                }
-                Button {
-                    presentRestorePicker()
-                } label: {
-                    HStack {
-                        Text(L("Restore from Backup"))
-                        Spacer()
-                        Image(systemName: "square.and.arrow.down")
-                            .foregroundColor(Theme.secondaryLabel)
-                    }
-                }
-            } header: {
-                Text(L("Backup & Restore"))
-            } footer: {
-                Text(L("Your favorites and playlists live inside the app. Installing a new build over it keeps them; deleting the app erases them. Export to Files — iCloud Drive works — so you can restore after reinstalling."))
-            }
-
-            Section {
-                // 版本与检查更新合并成一行：左「版本」、中版本号、右红字「检查更新」。
-                // 点左侧文字或版本号仍触发彩蛋（连点 7 次出更新记录），只有点红字才检查更新。
-                HStack(spacing: 10) {
-                    HStack(spacing: 8) {
-                        Text(L("Version"))
-                        Spacer(minLength: 8)
-                        Text("v\(AppUpdate.currentVersion)")
-                            .foregroundColor(Theme.secondaryLabel)
-                    }
-                    .contentShape(Rectangle())
-                    // 以前是连点 7 次才出更新记录（彩蛋式入口），用户根本找不到。
-                    // 现在点一次就进，更新记录里再往下就是高级诊断。
-                    .onTapGesture { aboutPage = .changelog }
-
-                    Button {
-                        checkForUpdates()
-                    } label: {
-                        Text(checkingUpdate ? L("Checking…") : L("Check for Updates"))
-                            .font(.system(size: 14, weight: .medium))
-                            .foregroundColor(Color(hex: 0xE0455E))
-                    }
-                    .buttonStyle(PlainButtonStyle())
-                    .disabled(checkingUpdate)
-                }
-
-                HStack {
-                    Text(L("Author"))
-                    Spacer()
-                    Text("张宏亮")
-                        .foregroundColor(Theme.secondaryLabel)
-                }
-
-            } header: {
-                Text(L("About"))
-            }
-
-            Section {
-                Text(L("This app is for personal study only. Please delete the downloaded files within 24 hours. If there is any copyright concern, contact the developer for removal."))
-                    .font(.system(size: 13))
-                    .foregroundColor(Theme.secondaryLabel)
-                    .fixedSize(horizontal: false, vertical: true)
-            } header: {
-                Text(L("Disclaimer"))
-            }
+            settingsA
+            settingsB
+            settingsC
         }
         .listStyle(InsetGroupedListStyle())
         .navigationTitle(L("Settings"))
@@ -679,6 +424,305 @@ struct SettingsView: View {
         alertText = message
         showAlert = true
     }
+
+    /// 设置页分组（58 行）：拆开写，避免单个 body 复杂到
+    /// Swift 类型检查器放弃（unable to type-check in reasonable time）。
+    @ViewBuilder
+    private var settingsA: some View {
+            // 音乐源：从彩蛋页提到设置首页。排序 + 开关是日常会用到的，
+            // 不该藏在连点七次版本号后面；登录/验证这类低频操作留在子页面里。
+            Section {
+            NavigationLink(destination: DataSourceSettingsView()) {
+                HStack(spacing: 12) {
+                    Image(systemName: "antenna.radiowaves.left.and.right")
+                        .foregroundColor(Theme.accent)
+                    Text("音乐源")
+                    Spacer()
+                    Text("\(SourcePrefs.shared.orderedBuiltIn.filter { SourcePrefs.shared.isEnabled($0.id) }.count)/\(SourcePrefs.shared.builtIn.count)")
+                        .foregroundColor(Theme.secondaryLabel)
+                }
+            }
+            NavigationLink(destination: AdvancedDiagnosticsView()) {
+                HStack(spacing: 12) {
+                    Image(systemName: "stethoscope")
+                        .foregroundColor(Theme.accent)
+                    Text("高级诊断")
+                    Spacer()
+                }
+            }
+            } header: {
+            Text("音乐源")
+            }
+
+            // 外观排到最顶：换主题是最常用的设置项（说明文字已按要求去掉）
+            Section {
+            Picker(L("Appearance"), selection: $appearance) {
+                ForEach(AppearanceMode.allCases) { mode in
+                    Text(mode.label).tag(mode.rawValue)
+                }
+            }
+            .pickerStyle(SegmentedPickerStyle())
+            .labelsHidden()
+            HStack {
+                Text("播放条透明度")
+                Spacer()
+                Text(String(format: "%.0f%%", miniPlayerOpacity * 100))
+                    .foregroundColor(Theme.secondaryLabel)
+                    .font(.system(size: 13, design: .monospaced))
+            }
+            Slider(value: $miniPlayerOpacity, in: 0...1, step: 0.05)
+            } header: {
+            Text(L("Appearance"))
+            }
+
+            Section {
+            Toggle(L("Cache played audio"), isOn: $cacheAudio)
+            Toggle("缓存永不清理（听过的都留着）", isOn: $cacheNeverEvict)
+                .disabled(!cacheAudio)
+            Picker(L("Cache limit"), selection: $cacheLimitMB) {
+                Text("200 MB").tag(200)
+                Text("500 MB").tag(500)
+                Text("1 GB").tag(1024)
+                Text("2 GB").tag(2048)
+                Text("3 GB").tag(3072)
+                Text("5 GB").tag(5120)
+            }
+            HStack {
+                Text(L("Audio cache"))
+                Spacer()
+                Text(cacheBytes > 0
+                     ? ByteCountFormatter.string(fromByteCount: cacheBytes, countStyle: .file)
+                     : "—")
+                    .foregroundColor(Theme.secondaryLabel)
+            }
+            Button {
+                showClearCacheConfirm = true
+            } label: {
+                Text(L("Clear audio cache"))
+                    .foregroundColor(.red)
+            }
+            } header: {
+            Text(L("Storage"))
+            }
+
+    }
+
+    /// 设置页分组（110 行）：拆开写，避免单个 body 复杂到
+    /// Swift 类型检查器放弃（unable to type-check in reasonable time）。
+    @ViewBuilder
+    private var settingsB: some View {
+            #if !targetEnvironment(macCatalyst)
+            Section {
+            Toggle(L("Volume buttons: double-press to skip"), isOn: $volumeSkipEnabled)
+                .onChange(of: volumeSkipEnabled) { value in
+                    VolumeShortcut.isEnabled = value
+                }
+            if volumeSkipEnabled {
+                Toggle(L("Volume up skips back"), isOn: $volumePlusPrevious)
+
+                // 双击间隔区间：两次按下的间隔必须落在 [最短, 最长] 内才算双击。
+                // 太快是手滑连按（容易误切歌），太慢是两次独立的音量调节（会干扰调音量）。
+                // 数值由用户自己填：最短不低于 80ms，最长不超过 900ms。
+                HStack(spacing: 6) {
+                    Text("双击间隔")
+                    Spacer()
+                    TextField("80", text: $volumeMinText)
+                        .keyboardType(.numberPad)
+                        .multilineTextAlignment(.trailing)
+                        .frame(width: 54)
+                    Text("–").foregroundColor(Theme.secondaryLabel)
+                    TextField("300", text: $volumeMaxText)
+                        .keyboardType(.numberPad)
+                        .multilineTextAlignment(.trailing)
+                        .frame(width: 54)
+                    Text("ms").foregroundColor(Theme.secondaryLabel)
+                }
+                .onAppear {
+                    if volumeMinText.isEmpty { volumeMinText = "\(volumeMinGapMs)" }
+                    if volumeMaxText.isEmpty { volumeMaxText = "\(volumeMaxGapMs)" }
+                }
+                .onChange(of: volumeMinText) { _ in commitVolumeGap() }
+                .onChange(of: volumeMaxText) { _ in commitVolumeGap() }
+            }
+            } header: {
+            Text(L("Playback"))
+            } footer: {
+            Text(L("Double-press volume up for the previous track, volume down for the next one. Works while a track is playing; the volume itself is put back where it was.") + "\n两次按键的间隔要落在上面的区间内才算双击：太快是误触，太慢是两次独立的音量调节，都不会切歌。默认 80–300ms，可填 80–900ms。")
+            }
+
+            // 打开 App 时自动播放（设置 → 播放）
+            StartupPlaySection()
+
+
+            // 同步：扫一扫（推送）+ 显示二维码（接收）+ 同步哪些项目，三块在同一个 Section
+            SyncSection(showPairingScan: $showPairingScan, showPairing: $showPairing)
+                .sheet(isPresented: $showPairingScan) { PairingScanView() }
+                .sheet(isPresented: $showPairing) { PairingReceiveView() }
+            Section {
+            Button {
+                prepareExport()
+            } label: {
+                HStack {
+                    Text(L("Export Backup"))
+                    Spacer()
+                    Image(systemName: "square.and.arrow.up")
+                        .foregroundColor(Theme.secondaryLabel)
+                }
+            }
+            Button {
+                presentRestorePicker()
+            } label: {
+                HStack {
+                    Text(L("Restore from Backup"))
+                    Spacer()
+                    Image(systemName: "square.and.arrow.down")
+                        .foregroundColor(Theme.secondaryLabel)
+                }
+            }
+            } header: {
+            Text(L("Backup & Restore"))
+            }
+
+            // 艺人页默认展开
+            Section {
+            Toggle("艺人页默认展开专辑与歌曲", isOn: $artistExpandAll)
+            } header: {
+            Text("艺人页")
+            }
+
+
+            // 快捷手势设置：资料库下拉打开设置（可开关 + 可调距离）
+            Section {
+            Toggle("资料库下拉打开设置", isOn: $pullToSettingsEnabled)
+            if pullToSettingsEnabled {
+                HStack(spacing: 6) {
+                    Text("触发距离")
+                    Spacer()
+                    TextField("120", text: $pullDistanceText)
+                        .keyboardType(.numberPad)
+                        .multilineTextAlignment(.trailing)
+                        .frame(width: 56)
+                    Text("pt").foregroundColor(Theme.secondaryLabel)
+                }
+                .onAppear {
+                    if pullDistanceText.isEmpty { pullDistanceText = "\(pullToSettingsDistance)" }
+                }
+                .onChange(of: pullDistanceText) { _ in commitPullDistance() }
+            }
+            Toggle("左边缘右滑关闭播放页", isOn: $swipeBackClose)
+            } header: {
+            Text("快捷手势设置")
+            }
+            #endif
+    }
+
+    /// 设置页分组（118 行）：拆开写，避免单个 body 复杂到
+    /// Swift 类型检查器放弃（unable to type-check in reasonable time）。
+    @ViewBuilder
+    private var settingsC: some View {
+
+            // 清空最近播放已挪到「现在就听 → 最近播放」标题右侧
+
+            #if targetEnvironment(macCatalyst)
+            Section {
+            Toggle("播放页左右滑动切歌", isOn: $macGestureTracks)
+            Toggle("上下滑动调节音量", isOn: $macGestureVolume)
+            Toggle("播放页下滑关闭", isOn: $macGestureDismiss)
+            } header: {
+            Text("触控板手势")
+            } footer: {
+            Text("两指快滑（速度够快）才触发，慢滚翻列表不受影响。播放页左右滑切歌；上下滑调系统音量；播放页下滑关闭。")
+            }
+
+            Section {
+            Picker("切栏目手势", selection: $macTabSwipeMode) {
+                Text("两指滑动（避开横向滚动）").tag("two-bg")
+                Text("三指滑动").tag("three")
+                Text("关闭").tag("off")
+            }
+            } header: {
+            Text("栏目切换")
+            } footer: {
+            Text("排行榜、喜欢艺人等横向滚动区域会自动避开。「三指滑动」需在 系统设置 → 辅助功能 → 触控板 开启「三指拖移」；若系统手势拦截了三指滑动，请用「两指滑动」模式。")
+            }
+
+            Section {
+            Toggle("启用键盘快捷键", isOn: $macKeyboardEnabled)
+            if macKeyboardEnabled {
+                ForEach(ShortcutStore.Action.allCases, id: \.self) { action in
+                    ShortcutSettingRow(action: action)
+                        .id("\(action.rawValue)-\(shortcutRefresh)")
+                }
+                Button("恢复默认快捷键") {
+                    ShortcutStore.resetAll()
+                    shortcutRefresh += 1
+                }
+                .foregroundColor(.red)
+            }
+            } header: {
+            Text("自定义快捷键")
+            } footer: {
+            Text("点「修改」后按下想要的组合键即可绑定，Esc 取消。媒体键（F7/F8/F9）始终有效不受影响。")
+            }
+            #endif
+
+
+            Section {
+            // 版本与检查更新合并成一行：左「版本」、中版本号、右红字「检查更新」。
+            // 点左侧文字或版本号仍触发彩蛋（连点 7 次出更新记录），只有点红字才检查更新。
+            HStack(spacing: 10) {
+                HStack(spacing: 8) {
+                    Text(L("Version"))
+                    Spacer(minLength: 8)
+                    Text("v\(AppUpdate.currentVersion)")
+                        .foregroundColor(Theme.secondaryLabel)
+                }
+                .contentShape(Rectangle())
+                // 以前是连点 7 次才出更新记录（彩蛋式入口），用户根本找不到。
+                // 现在点一次就进，更新记录里再往下就是高级诊断。
+                .onTapGesture { aboutPage = .changelog }
+
+                Button {
+                    checkForUpdates()
+                } label: {
+                    Text(checkingUpdate ? L("Checking…") : L("Check for Updates"))
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundColor(Color(hex: 0xE0455E))
+                }
+                .buttonStyle(PlainButtonStyle())
+                .disabled(checkingUpdate)
+            }
+
+            HStack {
+                Text(L("Author"))
+                Spacer()
+                Text("张宏亮")
+                    .foregroundColor(Theme.secondaryLabel)
+            }
+            Link(destination: URL(string: "https://github.com/daofeidao/melo-ios")!) {
+                HStack {
+                    Text(L("Project"))
+                    Spacer()
+                    Text("github.com/daofeidao/melo-ios")
+                        .font(.system(size: 13))
+                        .foregroundColor(Theme.accent)
+                        .lineLimit(1)
+                }
+            }
+
+            } header: {
+            Text(L("About"))
+            }
+
+            Section {
+            Text(L("This app is for personal study only. Please delete the downloaded files within 24 hours. If there is any copyright concern, contact the developer for removal."))
+                .font(.system(size: 13))
+                .foregroundColor(Theme.secondaryLabel)
+                .fixedSize(horizontal: false, vertical: true)
+            } header: {
+            Text(L("Disclaimer"))
+            }
+    }
 }
 
 /// 资料库页「顶部下拉打开设置」检测器。
@@ -829,3 +873,65 @@ private final class RestorePickerDelegate: NSObject, UIDocumentPickerDelegate {
 
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {}
 }
+
+/// 「同步」整块：扫一扫（推送）+ 显示二维码（接收）+ 同步哪些项目。
+/// 拆成独立 View 有两个原因：主设置页的 List 太长会让 Swift 类型检查超时；
+/// 三块内容必须同属一个 Section，才能挨在一起不被其他设置隔断。
+private struct SyncSection: View {
+    @Binding var showPairingScan: Bool
+    @Binding var showPairing: Bool
+
+    @AppStorage("melo.sync.playlists") private var playlists = true
+    @AppStorage("melo.sync.albums") private var albums = true
+    @AppStorage("melo.sync.recent") private var recent = true
+    @AppStorage("melo.sync.favorites") private var favorites = true
+    @AppStorage("melo.sync.artists") private var artists = true
+    @AppStorage("melo.sync.imported") private var imported = true
+    @AppStorage("melo.sync.genres") private var genres = true
+
+    var body: some View {
+        Section {
+            Button {
+                showPairingScan = true
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "qrcode.viewfinder")
+                        .foregroundColor(Theme.accent)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("扫一扫（同步到车机）")
+                        Text("扫车机/大屏上的二维码，把本机数据推过去")
+                            .font(.system(size: 12))
+                            .foregroundColor(Theme.secondaryLabel)
+                    }
+                    Spacer()
+                }
+            }
+            Button {
+                showPairing = true
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "qrcode")
+                        .foregroundColor(Theme.accent)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("显示二维码（接收）")
+                        Text("让其他设备扫码，把数据同步到这台设备")
+                            .font(.system(size: 12))
+                            .foregroundColor(Theme.secondaryLabel)
+                    }
+                    Spacer()
+                }
+            }
+
+            Toggle("收藏的歌单", isOn: $playlists)
+            Toggle("收藏的专辑", isOn: $albums)
+            Toggle("最近播放", isOn: $recent)
+            Toggle("我的收藏", isOn: $favorites)
+            Toggle("喜欢的艺人", isOn: $artists)
+            Toggle("我导入的歌单", isOn: $imported)
+            Toggle("自建分类歌单", isOn: $genres)
+        } header: {
+            Text("同步")
+        }
+    }
+}
+

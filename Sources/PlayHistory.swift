@@ -1,11 +1,35 @@
 import Foundation
 
-/// 一条播放历史：曲目 + 播放时间。
+/// 播放历史（播放器左下角那个入口）。
 /// 同一首歌只保留最近一次，避免循环播放把清单刷满同一行。
 struct PlayHistoryEntry: Codable, Identifiable {
     let track: Track
     let playedAt: Date
     var id: String { track.id }
+}
+
+/// 「同一首歌」的判据：歌名 + 艺人，去掉空格、括号、标点后比对。
+/// track.id 在网络播放和本地文件播放时是两个值（视频ID / 文件名），
+/// 按 id 去重会让刚缓存过的歌从本地库点播后出现两条记录。
+enum TrackIdentity {
+    static func key(_ track: Track) -> String {
+        norm(track.title) + "|" + (norm(track.artist).isEmpty ? "*" : norm(track.artist))
+    }
+
+    private static func norm(_ text: String) -> String {
+        var s = text.lowercased()
+        for token in ["(", ")", "[", "]", "（", "）", "【", "】", "《", "》",
+                      " ", "-", "–", "—", "·", "，", ",", "。", ".", "'", "’", "\"", "_"] {
+            s = s.replacingOccurrences(of: token, with: "")
+        }
+        return s
+    }
+
+    /// 按 identity 归并（保留先出现的，即最新的）
+    static func dedupe<T>(_ list: [T], identity: (T) -> String) -> [T] {
+        var seen = Set<String>()
+        return list.filter { seen.insert(identity($0)).inserted }
+    }
 }
 
 /// 播放历史（播放器左下角那个入口）。
@@ -23,12 +47,14 @@ final class PlayHistory: ObservableObject {
     private init() {
         guard let data = UserDefaults.standard.data(forKey: storageKey),
               let saved = try? JSONDecoder().decode([PlayHistoryEntry].self, from: data) else { return }
-        entries = saved
+        // 一次性归并：旧版本按 track.id 去重，同一首歌的网络/本地两条记录在这里合并
+        entries = TrackIdentity.dedupe(saved) { TrackIdentity.key($0.track) }
     }
 
     func record(_ track: Track) {
         guard !track.title.isEmpty else { return }
-        var list = entries.filter { $0.track.id != track.id }
+        let identity = TrackIdentity.key(track)
+        var list = entries.filter { TrackIdentity.key($0.track) != identity }
         list.insert(PlayHistoryEntry(track: track, playedAt: Date()), at: 0)
         if list.count > Self.limit { list = Array(list.prefix(Self.limit)) }
         entries = list
