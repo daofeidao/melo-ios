@@ -289,12 +289,14 @@ struct SyncPayload: Codable {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(version, forKey: .version)
         try c.encode(sender, forKey: .sender)
-        try c.encode(favorites, forKey: .favorites)
-        try c.encode(recent, forKey: .recent)
-        try c.encode(collections, forKey: .collections)
-        try c.encode(artists, forKey: .artists)
-        try c.encode(playlists, forKey: .playlists)
-        try c.encode(genres, forKey: .genres)
+        // 空数组不要发。接收端把「字段存在」当成“要覆盖”，
+        // 发一个空 favorites 会把对方原有收藏清空。
+        if !favorites.isEmpty { try c.encode(favorites, forKey: .favorites) }
+        if !recent.isEmpty { try c.encode(recent, forKey: .recent) }
+        if !collections.isEmpty { try c.encode(collections, forKey: .collections) }
+        if !artists.isEmpty { try c.encode(artists, forKey: .artists) }
+        if !playlists.isEmpty { try c.encode(playlists, forKey: .playlists) }
+        if !genres.isEmpty { try c.encode(genres, forKey: .genres) }
         if !enabled.isEmpty { try c.encode(enabled, forKey: .enabled) }
         if !order.isEmpty { try c.encode(order, forKey: .order) }
     }
