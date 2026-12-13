@@ -437,18 +437,21 @@ final class PairingServer: ObservableObject {
         }
         do {
             let payload = try JSONDecoder().decode(SyncPayload.self, from: body)
-            DispatchQueue.main.async {
-                self.applyOrConfirm(payload)
+            // 在接收端主线程真正落地后，把导入结果回给发送端。
+            // 以前先回固定成功、再异步导入，发送端永远看不到对方到底收了多少。
+            let message = DispatchQueue.main.sync {
+                self.applyOrConfirmMessage(payload)
             }
-            respond(conn, status: "200 OK", json: ["ok": true, "message": "已收到，正在导入"])
+            respond(conn, status: "200 OK", json: ["ok": true, "message": message])
         } catch {
             respond(conn, status: "400 Bad Request", json: ["ok": false, "message": "decode failed"])
         }
     }
 
     /// 判断是否会造成覆盖：接收端已有非空数据时，先暂存等用户确认；否则直接应用。
+    /// 返回值直接作为 HTTP 响应里的 message，发送端能看到真实导入结果。
     @MainActor
-    private func applyOrConfirm(_ payload: SyncPayload) {
+    private func applyOrConfirmMessage(_ payload: SyncPayload) -> String {
         let willOverwrite =
             (!payload.favorites.isEmpty && !Library.shared.favorites.isEmpty) ||
             (!payload.collections.isEmpty && !Library.shared.savedCollections.isEmpty) ||
@@ -458,10 +461,14 @@ final class PairingServer: ObservableObject {
         if willOverwrite {
             pendingOverwrite = payload
             confirmRequested = true
-        } else {
-            SyncApplier.apply(payload)
-            lastMessage = "已接收：收藏 \(payload.favorites.count) 首 · 歌单 \(payload.playlists.count) 个 · 分类 \(payload.genres.count) 个"
+            let msg = "已收到，请在接收端确认是否覆盖"
+            lastMessage = msg
+            return msg
         }
+        SyncApplier.apply(payload)
+        let msg = "已同步：收藏 \(payload.favorites.count) 首 · 歌单 \(payload.playlists.count) 个 · 分类 \(payload.genres.count) 个"
+        lastMessage = msg
+        return msg
     }
 
     /// 用户确认覆盖后调用
