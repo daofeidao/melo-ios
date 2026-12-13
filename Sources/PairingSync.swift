@@ -439,10 +439,10 @@ final class PairingServer: ObservableObject {
             let payload = try JSONDecoder().decode(SyncPayload.self, from: body)
             // 在接收端主线程真正落地后，把导入结果回给发送端。
             // 以前先回固定成功、再异步导入，发送端永远看不到对方到底收了多少。
-            let message = DispatchQueue.main.sync {
-                self.applyOrConfirmMessage(payload)
+            Task { @MainActor in
+                let message = self.applyOrConfirmMessage(payload)
+                self.respond(conn, status: "200 OK", json: ["ok": true, "message": message])
             }
-            respond(conn, status: "200 OK", json: ["ok": true, "message": message])
         } catch {
             respond(conn, status: "400 Bad Request", json: ["ok": false, "message": "decode failed"])
         }
